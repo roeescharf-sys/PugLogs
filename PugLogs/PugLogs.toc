@@ -10,6 +10,7 @@
 ## Version: 0.9.18
 ## SavedVariables: PugLogsDB
 
+ErrorLog.lua
 Libs\qrencode.lua
 Data\Season.lua
 Data\RealmsEU.lua

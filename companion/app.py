@@ -4,6 +4,7 @@ Warcraft Logs and shows them in the PugLogs window.
 Run with ./run.sh or run.bat (they set up everything on first run), or as the packaged
 PugLogs app. On first start it installs the addon and shows a setup page for the API key.
 """
+import addonerrors
 import collections
 import itertools
 import json
@@ -774,6 +775,9 @@ HEADLESS = "--no-window" in sys.argv or "--no-browser" in sys.argv  # server onl
 LOG_FILE = report.LOG_FILE
 
 
+_watching_errors = False
+
+
 def use_wow_dir(wow_dir):
     """Everything that needs the WoW folder: install the addon, then start PugLogs or the
     API key setup."""
@@ -782,6 +786,10 @@ def use_wow_dir(wow_dir):
     with state.lock:
         state.wow_missing = False
     installer.install(wow_dir, log=state.log)
+    global _watching_errors
+    if not _watching_errors:
+        _watching_errors = True
+        addonerrors.watch(wow_dir, log=state.log)
     try:
         start_services()
     except wcl.MissingCredentials:

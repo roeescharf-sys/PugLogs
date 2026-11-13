@@ -1,0 +1,20 @@
+[
+ "Filters.lua | api/moved-to-namespace | local index = GetSpecialization and GetSpecialization()",
+ "Filters.lua | api/moved-to-namespace | local inspected = GetInspectSpecialization and GetInspectSpecialization(unit)",
+ "Filters.lua | api/moved-to-namespace | return GetNumSpecializationsForClassID and GetNumSpecializationsForClassID(classID) or 0",
+ "Filters.lua | api/moved-to-namespace | return index and (GetSpecializationInfo(index)) or nil",
+ "Filters.lua | api/unknown | LFGListApplicationViewer_UpdateResultList(viewer)",
+ "Filters.lua | api/unknown | LFGListApplicationViewer_UpdateResults(viewer)",
+ "Filters.lua | unitid-string-concat | units[#units + 1] = \"party\" .. i",
+ "Panel.lua | api/unknown | return CreateAtlasMarkup(atlas, 14, 14)",
+ "Players.lua | unitid-string-concat | local unit = IsInRaid() and (\"raid\" .. i) or (\"party\" .. i)",
+ "PugLogs.toc | warning | \"Data\\RealmsEU.lua\" uses backslashes. They work on Windows but fail on macOS; use forward slashes.",
+ "PugLogs.toc | warning | \"Data\\Season.lua\" uses backslashes. They work on Windows but fail on macOS; use forward slashes.",
+ "PugLogs.toc | warning | \"Libs\\qrencode.lua\" uses backslashes. They work on Windows but fail on macOS; use forward slashes.",
+ "Transport.lua | api/moved-to-namespace | SetCVar(\"screenshotFormat\", savedFormat)",
+ "Transport.lua | api/moved-to-namespace | SetCVar(\"screenshotQuality\", \"10\")",
+ "Transport.lua | api/moved-to-namespace | SetCVar(\"screenshotQuality\", savedQuality)",
+ "Transport.lua | api/moved-to-namespace | local renderScale = tonumber(GetCVar(\"renderScale\")) or 1",
+ "Transport.lua | api/moved-to-namespace | savedQuality = GetCVar(\"screenshotQuality\")",
+ "Transport.lua | unitid-string-concat | local unit = \"party\" .. i"
+]

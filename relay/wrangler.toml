@@ -10,3 +10,9 @@ simple = { limit = 3, period = 60 }
 
 # The Discord webhook address is a secret, set with:
 #   npx wrangler secret put DISCORD_WEBHOOK_URL
+
+# Reports kept for 30 days, read by the developer's fixer (GET /reports with the FIXER_TOKEN secret):
+#   npx wrangler secret put FIXER_TOKEN
+[[kv_namespaces]]
+binding = "REPORTS"
+id = "281a8b4f130943409a8aff796c2618de"

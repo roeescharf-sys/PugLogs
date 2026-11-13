@@ -39,6 +39,17 @@ def record(where, exc=None):
         on_new_error(error)
 
 
+def record_text(where, details, signature):
+    """Saves an error that isn't a Python exception (the addon's Lua errors, see addonerrors.py)."""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    print(f"{stamp} ERROR while {where}\n{details}", flush=True)
+    error = {"at": stamp, "where": where, "details": details, "signature": signature, "sent": None}
+    with _lock:
+        _errors.append(error)
+    if on_new_error:
+        on_new_error(error)
+
+
 def _signature(details):
     """Identifies "the same error": its type and message plus the line it happened on."""
     lines = details.strip().splitlines()
