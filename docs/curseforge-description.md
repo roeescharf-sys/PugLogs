@@ -194,6 +194,7 @@ again** and **Add to my players...** in the right-click menu.
   live lookups off, it takes no screenshots.
 - The app talks to Warcraft Logs and GitHub (update check). Error reports go to the developer only
   when you click Send Report, or automatically if you turn that on.
+  You can add your Discord name, so the developer can message you. Without it, reports are anonymous.
 - The app adds a tiny "PugLogs (app)" addon so PugLogs knows the app is installed.
 - **EU realms only** for now.
 - Current season: Midnight Season 2.

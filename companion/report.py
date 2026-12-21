@@ -4,6 +4,7 @@ import collections
 import json
 import os
 import platform
+import re
 import sys
 import threading
 import time
@@ -21,6 +22,9 @@ REPORT_FILE = os.path.join(CONFIG_DIR, "error-report.txt")
 GITHUB_NEW_ISSUE = "https://github.com/roeescharf-sys/PugLogs/issues/new"
 # The developer's report relay (relay/worker.js). Empty = no "Send to developer" button.
 RELAY_URL = os.environ.get("PUGLOGS_REPORT_URL", "https://puglogs-reports.puglogs-reports.workers.dev/report")
+# Where "Message on Discord" goes: an invite to the developer's server (https://discord.gg/...) or
+# their profile (https://discord.com/users/<id>). Empty = no button.
+DISCORD_URL = os.environ.get("PUGLOGS_DISCORD_URL", "https://discord.gg/7HM5fF84pH")
 
 _errors = collections.deque(maxlen=20)
 _lock = threading.Lock()
@@ -204,12 +208,22 @@ def github_issue_url(version):
     return f"{GITHUB_NEW_ISSUE}?{urllib.parse.urlencode({'title': title, 'body': body})}"
 
 
+def clean_contact(text):
+    """The Discord name a player typed: one line, no @ in front, at most 100 characters."""
+    return " ".join(str(text or "").split()).lstrip("@").strip()[:100]
+
+
+def _plain(contact):
+    """The same name for a Discord message, where _name_ would lose its underscores."""
+    return re.sub(r"([\\_*~|])", r"\\\1", contact)[:100]
+
+
 def send(text, version, note="", contact=""):
     """Sends the report to the developer's relay. Returns (ok, message)."""
     if not RELAY_URL:
         return False, "Sending reports isn't set up in this version."
     data = json.dumps({"version": version, "system": system(), "summary": summary(),
-                       "note": note[:1000], "contact": contact[:100], "report": text}).encode()
+                       "note": note[:1000], "contact": _plain(contact), "report": text}).encode()
     request = urllib.request.Request(RELAY_URL, data=data, headers={
         "Content-Type": "application/json", "User-Agent": f"PugLogs/{version}"})
     try:

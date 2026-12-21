@@ -157,6 +157,8 @@ class State:
                 "errorCount": report.error_count(),
                 "canSendReport": bool(report.RELAY_URL),
                 "autoReport": bool(window.get_setting("autoReport", False)),
+                "contact": contact(),
+                "canMessage": bool(report.DISCORD_URL),
                 "lastError": last_error_for_window(),
                 "update": self.update,
                 "inWindow": window.available() and not HEADLESS,
@@ -488,6 +490,18 @@ def build_report():
     return report.build(updates.current_version(), context, messages)
 
 
+def contact():
+    """The player's Discord name, sent with their error reports. Empty unless they typed one."""
+    return window.get_setting("contact", "")
+
+
+def save_contact(text):
+    name = report.clean_contact(text)
+    if name != contact():
+        window.set_setting("contact", name)
+    return name
+
+
 AUTO_REPORTS_PER_SESSION = 10   # never flood the developer's channel from one computer
 
 
@@ -496,7 +510,8 @@ def send_error_report(error, automatic):
     context, _ = report_context()
     text = report.build_single(updates.current_version(), context, error)
     ok, message = report.send(text, updates.current_version(),
-                              note="Sent automatically" if automatic else "Sent with one click")
+                              note="Sent automatically" if automatic else "Sent with one click",
+                              contact=contact())
     report.mark_sent(error, "sent" if ok else f"failed: {message}")
     state.log(f"Error report {'sent' if ok else 'not sent'}: {message}")
     return ok, message
@@ -602,8 +617,14 @@ class Handler(BaseHTTPRequestHandler):
                     report.mark_sent(error, "skipped")
                     reply = {"ok": True, "message": ""}
                 else:
+                    if "contact" in body:
+                        save_contact(body["contact"])
                     ok, message = send_error_report(error, automatic=False)
                     reply = {"ok": ok, "message": message}
+            elif self.path == "/api/contact":
+                reply = {"contact": save_contact(body.get("contact"))}
+            elif self.path == "/api/message":
+                reply = {"ok": bool(report.DISCORD_URL) and webbrowser.open(report.DISCORD_URL)}
             elif self.path == "/api/autoreport":
                 window.set_setting("autoReport", bool(body["on"]))
                 error = report.last_error()
@@ -614,7 +635,7 @@ class Handler(BaseHTTPRequestHandler):
                 text = build_report()
                 report.save_and_copy(text)
                 ok, message = report.send(text, updates.current_version(),
-                                          str(body.get("note", "")), str(body.get("contact", "")))
+                                          str(body.get("note", "")), save_contact(body.get("contact")))
                 state.log(f"Error report {'sent' if ok else 'not sent'}: {message}")
                 reply = {"ok": ok, "message": message}
             elif self.path == "/api/update":

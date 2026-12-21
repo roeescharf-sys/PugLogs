@@ -62,6 +62,8 @@ def decode_file(path):
 
 
 STALE_AFTER = 30  # seconds: codes this much older than the newest waiting one are skipped
+CHECK_EVERY = 0.25  # seconds between looks at the Screenshots folder
+REPORT_AFTER = 20  # failed looks in a row (5 seconds) before the window's log mentions it
 
 
 def _keep_awake():
@@ -86,6 +88,7 @@ class Inbox:
         self.log = log
         self._seen = {}   # path -> modification time when handled
         self._attempts = {}  # path -> failed reads (WoW may still be writing the file)
+        self._failed_looks = 0  # times in a row the folder could not be listed
         # For the window's connection line:
         self.last_code = None        # when a PugLogs code was last read
         self.no_code_shots = 0       # new screenshots without a PugLogs code since then
@@ -95,19 +98,37 @@ class Inbox:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _files(self):
+        """The screenshots in the folder, oldest first. None if the folder can't be listed right
+        now: an external drive can fail for a moment (e.g. "Interrupted system call")."""
         try:
             names = os.listdir(self.folder)
         except FileNotFoundError:
             return []
+        except OSError:
+            return None
         paths = [os.path.join(self.folder, n) for n in names if n.lower().endswith(IMAGE_EXTENSIONS)]
 
         def mtime(path):
             try:
                 return os.path.getmtime(path)
-            except FileNotFoundError:
+            except OSError:
                 return 0
 
         return sorted(paths, key=mtime)  # oldest first, so the newest applicant list wins
+
+    def _look(self):
+        """_files() for the loop below, which must never end: one failed look at the folder used
+        to stop PugLogs from reading codes until it was restarted. Says so if it keeps failing."""
+        paths = self._files()
+        if paths is not None:
+            if self._failed_looks >= REPORT_AFTER:
+                self.log("The Screenshots folder can be read again")
+            self._failed_looks = 0
+            return paths
+        self._failed_looks += 1
+        if self._failed_looks == REPORT_AFTER:
+            self.log(f"Can't read {self.folder} - still trying")
+        return None
 
     def _run(self):
         # Old PugLogs screenshots (e.g. taken while this program wasn't running) are
@@ -116,10 +137,13 @@ class Inbox:
         # request) are read right away. Recent ones go through the loop below.
         started = time.time()
         old = []
-        for path in self._files():
+        # Without this first list, old codes would look new to the loop below and be used.
+        while (paths := self._look()) is None:
+            time.sleep(CHECK_EVERY)
+        for path in paths:
             try:
                 mtime = os.path.getmtime(path)
-            except FileNotFoundError:
+            except OSError:
                 continue
             if mtime < started - 120:
                 self._seen[path] = mtime
@@ -127,10 +151,10 @@ class Inbox:
         threading.Thread(target=self._clear, args=(old,), daemon=True).start()
         while True:
             waiting = []
-            for path in self._files():
+            for path in self._look() or []:
                 try:
                     mtime = os.path.getmtime(path)
-                except FileNotFoundError:
+                except OSError:
                     continue
                 if self._seen.get(path) != mtime:
                     waiting.append((path, mtime))
@@ -141,7 +165,7 @@ class Inbox:
                 # If we fell behind, old codes are out of date: clear them away unused, so the
                 # latest applicant list and paste request are read without waiting for them.
                 self._handle(path, use=mtime >= newest - STALE_AFTER)
-            time.sleep(0.25)
+            time.sleep(CHECK_EVERY)
 
     def _clear(self, paths):
         for path in paths:
@@ -153,7 +177,7 @@ class Inbox:
         for _ in range(20):
             try:
                 size = os.path.getsize(path)
-            except FileNotFoundError:
+            except OSError:
                 return
             if size == last and size > 0:
                 return

@@ -166,6 +166,7 @@
   #settings .rowLabel { min-width: 112px; }
   #settings .note { margin: -6px 0 0; font-size: 0.75rem; color: var(--footnote); }
   #keepDays { width: 56px; text-align: center; }
+  .field .contact { width: 180px; }
   .field { display: inline-flex; align-items: center; gap: 8px; color: var(--label); }
   .input { min-height: 32px; padding: 0 10px; border: 1px solid var(--field-edge); border-radius: 8px; background: var(--field); color: var(--label); font: inherit; }
   .input:focus { outline: 2px solid var(--focus); outline-offset: 0; border-color: transparent; }
@@ -239,8 +240,11 @@
   <div id="errorBar" class="group notice" role="status" hidden>
     <span class="msg"><svg class="note-icon" aria-hidden="true"><use href="#i-alert"/></svg>
       <span><b>PugLogs hit an error:</b> <span id="errorText"></span></span></span>
-    <button class="btn" id="errorSend" type="button" title="Send this error to the PugLogs developer - nothing to fill in">Send Report</button>
+    <button class="btn" id="errorSend" type="button" title="Send this error to the PugLogs developer - nothing you have to fill in">Send Report</button>
+    <button class="btn btn-plain message" type="button" hidden title="Opens Discord, to message the PugLogs developer privately">Message on Discord</button>
     <button class="btn btn-plain" id="errorDismiss" type="button">Dismiss</button>
+    <label class="field" title="Sent with your error reports, so the developer can message you privately">Your Discord name
+      <input type="text" class="input contact" maxlength="100" placeholder="Optional" autocomplete="off" spellcheck="false"></label>
     <label class="toggle" title="Errors are sent to the developer as soon as they happen (just the error, no log)"><input type="checkbox" id="autoReport"> Send errors automatically from now on</label>
     <span id="errorBarStatus" class="meta" role="status"></span>
   </div>
@@ -276,6 +280,11 @@
       <span class="meta rowLabel">Show</span>
       <label class="toggle" title="Show class colours on the names instead of as dots"><input type="checkbox" id="nameColors"> Coloured names</label>
       <label class="toggle" title="Show each player's spec as its icon instead of its name"><input type="checkbox" id="specIcons"> Spec icons</label>
+    </div>
+    <div class="row">
+      <label class="field">Your Discord name
+        <input type="text" class="input contact" maxlength="100" placeholder="Optional" autocomplete="off" spellcheck="false" aria-describedby="contactNote"></label>
+      <span class="meta" id="contactNote">Sent with your error reports, so the developer can message you privately. Leave it empty to stay anonymous.</span>
     </div>
   </section>
   <section id="filters" class="group" hidden>
@@ -339,6 +348,7 @@
     <button class="btn btn-plain" id="reportBtn" type="button" title="Copy a report of recent errors and the log, to paste into a bug report">Copy Error Report</button>
     <button class="btn btn-plain" id="githubBtn" type="button" title="Open a new bug report on GitHub (needs a GitHub account); the error report is copied for you to paste">Report on GitHub</button>
     <button class="btn btn-plain" id="sendBtn" type="button" hidden title="Send the error report to the PugLogs developer">Send to Developer…</button>
+    <button class="btn btn-plain message" type="button" hidden title="Opens Discord, to message the PugLogs developer privately">Message on Discord</button>
     <span id="reportStatus" role="status"></span></div>
   <section id="sendPanel" class="group" hidden>
     <h3 class="section-title">Send this error report to the PugLogs developer?</h3>
@@ -346,7 +356,7 @@
       (including character names of applicants). Your username and API key are removed.
       It goes to the developer's private Discord channel.</p>
     <label>What were you doing? (optional)<textarea id="sendNote" class="input" rows="3" maxlength="1000"></textarea></label>
-    <label>How to reach you, e.g. Discord name (optional)<input type="text" class="input" id="sendContact" maxlength="100"></label>
+    <label>Your Discord name, so the developer can message you (optional, remembered for next time)<input type="text" class="input contact" id="sendContact" maxlength="100" autocomplete="off" spellcheck="false"></label>
     <div class="actions"><button class="btn btn-prominent" id="sendConfirm" type="button">Send Report</button>
       <button class="btn" id="sendCancel" type="button">Cancel</button></div>
   </section>
@@ -552,6 +562,8 @@ async function refresh() {
   errorCount.hidden = !s.errorCount;
   errorCount.textContent = s.errorCount ? `${s.errorCount} error${s.errorCount > 1 ? "s" : ""} this session` : "";
   document.getElementById("sendBtn").hidden = !s.canSendReport;
+  for (const box of document.querySelectorAll(".contact")) if (document.activeElement !== box) box.value = s.contact || "";
+  for (const button of document.querySelectorAll(".message")) button.hidden = !s.canMessage;
   // Error bar: ask about new errors; stay out of the way once they were sent or dismissed.
   const e = s.lastError, bar = document.getElementById("errorBar");
   const failed = e && typeof e.sent === "string" && e.sent.startsWith("failed");
@@ -782,11 +794,21 @@ const errorBarStatus = t => { document.getElementById("errorBarStatus").textCont
 document.getElementById("errorSend").addEventListener("click", async () => {
   errorBarStatus("Sending...");
   try {
-    const r = await (await fetch("/api/report/last", { method: "POST", body: "{}" })).json();
+    const r = await (await fetch("/api/report/last", { method: "POST", body: JSON.stringify({
+      contact: document.querySelector("#errorBar .contact").value }) })).json();
     errorBarStatus(r.message);
   } catch { errorBarStatus("Could not send the report."); }
   refresh();
 });
+for (const box of document.querySelectorAll(".contact")) {
+  box.addEventListener("change", async () => {
+    await fetch("/api/contact", { method: "POST", body: JSON.stringify({ contact: box.value }) });
+    refresh();
+  });
+  box.addEventListener("keydown", e => { if (e.key === "Enter") box.blur(); });
+}
+for (const button of document.querySelectorAll(".message"))
+  button.addEventListener("click", () => fetch("/api/message", { method: "POST", body: "{}" }));
 document.getElementById("errorDismiss").addEventListener("click", async () => {
   await fetch("/api/report/last", { method: "POST", body: JSON.stringify({ action: "dismiss" }) });
   refresh();
