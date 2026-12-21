@@ -370,8 +370,10 @@ For troubleshooting (not listed in game):
   (off until you do). They go to the developer's private Discord channel and contain the PugLogs
   version, your system, the error and what PugLogs was doing (which may include an applicant's
   character name). Only **Send to Developer…** also includes all of this session's errors, the
-  window's recent messages, the end of this and the previous session's log, and the note and
-  contact you type (both optional). Your computer's username and your API key are removed first. Nothing else is sent anywhere.
+  window's recent messages, the end of this and the previous session's log, and the note you type
+  (optional). If you enter **Your Discord name** (optional), PugLogs remembers it and sends it with
+  every error report, also automatic ones, so the developer can message you. Without it, reports are
+  anonymous. Your computer's username and your API key are removed first. Nothing else is sent anywhere.
 - PugLogs screenshots are deleted as soon as they are read. Old ones left from times the companion
   wasn't running are deleted (not used) on the next start.
 

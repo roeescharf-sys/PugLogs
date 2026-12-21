@@ -10,6 +10,7 @@ ignore:
   - companion
   - docs
   - tools
+  - tests
   - README.md
   - LICENSE
   - .github
