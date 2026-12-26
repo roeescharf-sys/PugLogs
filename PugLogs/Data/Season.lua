@@ -21,8 +21,12 @@ ns.Season = {
 		{ name = "Voidscar Arena",       wclEncounterID = 12923,  challengeMapID = 585, mapID = 2923, activityIDs = { 1754, 1755, 1756, 1951 } },
 	},
 	-- Current raids (for raid lookups): the name as the Group Finder shows it, and the
-	-- raid's zone ID on Warcraft Logs.
+	-- raid's zone ID on Warcraft Logs. A one-boss raid also has its boss (wclBossID): Warcraft
+	-- Logs keeps those bosses in the zone of The Venomous Abyss, so lookups ask for that boss only.
+	-- match: the part of the Group Finder name to look for, when it isn't the whole name.
 	raids = {
 		{ name = "The Venomous Abyss", wclZoneID = 53 },
+		{ name = "The Tidebound Grotto", wclZoneID = 53, wclBossID = 3379 }, -- Nymrissa Wavecaller
+		{ name = "The Unbinding of Kith'ix", match = "Kith'ix", wclZoneID = 53, wclBossID = 3513 },
 	},
 }

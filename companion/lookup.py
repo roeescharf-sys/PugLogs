@@ -15,6 +15,7 @@ import re
 import threading
 import time
 
+import payload
 import wcl
 
 CACHE_FILE = os.path.expanduser("~/.config/puglogs/cache.json")
@@ -34,6 +35,7 @@ DB_COST = {"dungeon": 1.0, "raid": 5.0}
 TIMED_MEDALS = {"gold", "silver", "bronze"}
 CACHE_VERSION = 3         # bump when the stored run data changes meaning
 SCORE = "playerscore"     # the ranking that also lists runs nobody logged
+SAVE_EVERY = 60           # seconds: while lookups keep coming, they're written to disk at most this often
 
 
 def percent(run):
@@ -43,16 +45,33 @@ def percent(run):
 
 def raid_target(encounter_id):
     """Raid listings come with a negative ID holding the Warcraft Logs zone and difficulty:
-    -(zone * 10 + difficulty), e.g. -534 = zone 53 Heroic. Returns (zone, difficulty) or None."""
+    -(zone * 10 + difficulty), e.g. -534 = zone 53 Heroic. Returns (zone, difficulty) or None.
+    A one-boss raid (The Tidebound Grotto) sends the boss instead of the zone: -(boss * 10 +
+    difficulty), e.g. -33795 = boss 3379 Mythic. Boss IDs are 1000 and up, zone IDs below 1000."""
     if encounter_id >= 0:
         return None
     return -encounter_id // 10, -encounter_id % 10
 
 
+def raid_boss(encounter_id):
+    """The boss of a one-boss raid listing (see raid_target), else None."""
+    raid = raid_target(encounter_id)
+    return raid[0] if raid and raid[0] >= 1000 else None
+
+
+def zone_raid(encounter_id):
+    """True for a whole-raid listing (zoneRankings, about 5 database points per number)."""
+    return bool(raid_target(encounter_id)) and not raid_boss(encounter_id)
+
+
 def ranks_query(metrics, encounter_id=0):
     """One request for all the numbers wanted, e.g. ["dps", "hps", "bossdps"] (each costs about the same)."""
     raid = raid_target(encounter_id)
-    if raid:
+    if raid_boss(encounter_id):
+        fields = "\n    ".join(f"{m}: encounterRankings(encounterID: {raid[0]}, difficulty: {raid[1]}, metric: {m})"
+                                for m in metrics)
+        enc = ""
+    elif raid:
         fields = "\n    ".join(f"{m}: zoneRankings(zoneID: {raid[0]}, difficulty: {raid[1]}, metric: {m})"
                                 for m in metrics)
         enc = ""  # a raid needs no encounter variable (an unused one is an error)
@@ -107,9 +126,14 @@ def cache_key(member, region, encounter_id, metric="dps"):
 
 
 class Cache:
+    """The saved lookups (CACHE_FILE). Lookups older than "Keep lookups for" are fetched again, so
+    they're dropped when saving."""
     def __init__(self):
         self.players = {}   # "name-realm-region-encounter" -> {"at": time, "ranks": [...]}
-        self._lock = threading.Lock()
+        self.changed = False  # lookups added or dropped since the last save
+        self._saved_at = time.time()
+        self._lock = threading.Lock()   # one save at a time
+        self._edit = threading.Lock()   # storing, dropping and copying lookups (always short)
         try:
             with open(CACHE_FILE, encoding="utf-8") as f:
                 data = json.load(f)
@@ -118,12 +142,40 @@ class Cache:
         except (FileNotFoundError, ValueError):
             pass
 
-    def save(self):
+    def put(self, key, entry):
+        with self._edit:
+            self.players[key] = entry
+            self.changed = True
+
+    def drop(self, key):
+        with self._edit:
+            if self.players.pop(key, None) is not None:
+                self.changed = True
+
+    def save(self, idle=True):
+        """Writes the lookups to disk if they changed: right away when no lookups are waiting (idle),
+        else at most every SAVE_EVERY seconds. With thousands of players saved, writing takes a
+        second or two, so the app does it beside the lookups (app.py), never between them.
+        Returns True if it wrote the file."""
         with self._lock:
+            with self._edit:
+                if not self.changed or (not idle and time.time() - self._saved_at < SAVE_EVERY):
+                    return False
+                self.changed = False
+                self._saved_at = time.time()
+                oldest = time.time() - PLAYER_TTL
+                for key in [k for k, e in self.players.items() if (e.get("at") or 0) < oldest]:
+                    del self.players[key]  # older than "Keep lookups for": fetched again anyway
+                players = dict(self.players)  # lookups stored while writing are saved next time
             tmp = CACHE_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"version": CACHE_VERSION, "players": self.players}, f)
-            os.replace(tmp, CACHE_FILE)
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump({"version": CACHE_VERSION, "players": players}, f)
+                os.replace(tmp, CACHE_FILE)
+            except BaseException:
+                self.changed = True  # try again next time
+                raise
+            return True
 
 
 class Lookup:
@@ -205,7 +257,7 @@ class Lookup:
                 missing.append(metric)
         if not missing:
             return runs
-        missing = self._fit(missing, raid, metrics_for(member)[0])
+        missing = self._fit(missing, zone_raid(encounter_id), metrics_for(member)[0])
         variables = {"name": member.name, "realm": member.realm_slug, "region": region}
         if not raid:
             variables["enc"] = encounter_id
@@ -224,19 +276,19 @@ class Lookup:
         if rate:
             used = (rate.get("currentRequest") or {}).get("database")
             if used:  # learn what one ranking really costs
-                DB_COST["raid" if raid else "dungeon"] = used / len(missing)
+                DB_COST["raid" if zone_raid(encounter_id) else "dungeon"] = used / len(missing)
             self._set_rate(rate)
         else:
-            self._spent_since_check += (RAID_COST if raid else LOOKUP_COST) * len(missing)
-            self._db_since_check += DB_COST["raid" if raid else "dungeon"] * len(missing)
+            self._spent_since_check += (RAID_COST if zone_raid(encounter_id) else LOOKUP_COST) * len(missing)
+            self._db_since_check += DB_COST["raid" if zone_raid(encounter_id) else "dungeon"] * len(missing)
         character = data["characterData"]["character"]
         for metric in missing:
             if raid:  # a raid: the whole summary is kept
                 ranks = ((character or {}).get(metric) or None) if character else None
             else:
                 ranks = ((character or {}).get(metric) or {}).get("ranks", []) if character else None
-            self.cache.players[cache_key(member, region, encounter_id, metric)] = {
-                "at": time.time(), "ranks": ranks, "hidden": bool(character and character.get("hidden"))}
+            self.cache.put(cache_key(member, region, encounter_id, metric), {
+                "at": time.time(), "ranks": ranks, "hidden": bool(character and character.get("hidden"))})
             runs[metric] = ranks
         return runs
 
@@ -250,7 +302,7 @@ class Lookup:
     def forget(self, member, region, encounter_id):
         """Drops a player's saved lookup, so the next one asks Warcraft Logs again."""
         for metric in ALL_METRICS + (SCORE,):
-            self.cache.players.pop(cache_key(member, region, encounter_id, metric), None)
+            self.cache.drop(cache_key(member, region, encounter_id, metric))
 
     def looked_up_at(self, member, region, encounter_id):
         """When this player's runs were fetched from Warcraft Logs (the oldest of their numbers)."""
@@ -272,7 +324,13 @@ class Lookup:
         if self.is_hidden(member, region, encounter_id):
             return {"hidden": True}
         metrics = metrics_for(member)
+        runs, other = own_runs(runs, member.class_file)
         found = self._look_up(member, region, encounter_id, runs, metrics)
+        if found and raid_target(encounter_id) and not class_has_spec(member.class_file, found["featured"]["spec"]):
+            found, other = None, ""  # a raid summary carries no class: go by the spec
+        if not found and other is not None:
+            # Warcraft Logs only has another character's runs under this name: no logs for this one.
+            return {"otherClass": payload.CLASS_NAMES.get(other, "")}
         if found and any(m not in runs for m in metrics):
             found["partial"] = True  # an extra number was left out (hourly limit): fetch it after the reset
         return found
@@ -338,9 +396,53 @@ class Lookup:
         }
 
 
+# Warcraft Logs' own class numbers: every run in a ranking carries one.
+WCL_CLASSES = {1: "DEATHKNIGHT", 2: "DRUID", 3: "HUNTER", 4: "MAGE", 5: "MONK", 6: "PALADIN", 7: "PRIEST",
+               8: "ROGUE", 9: "SHAMAN", 10: "WARLOCK", 11: "WARRIOR", 12: "DEMONHUNTER", 13: "EVOKER"}
+
+
+def own_runs(runs, class_file):
+    """The runs without those of another class, and that class ("DRUID") or None.
+    Warcraft Logs keeps a character by name and realm. After a rename, transfer or deletion the
+    name can belong to someone else, and their page still holds the earlier character's runs
+    (a Rogue was shown a Guardian Druid's +16). A character can't change class, so runs of another
+    class are never this player's. class_file "" (unknown) keeps everything."""
+    if not class_file:
+        return runs, None
+    own, other = {}, None
+    for metric, ranks in runs.items():
+        if not isinstance(ranks, list):  # a raid summary, or None
+            own[metric] = ranks
+            continue
+        own[metric] = []
+        for run in ranks:
+            run_class = WCL_CLASSES.get(run.get("class"))
+            if run_class and run_class != class_file:
+                other = run_class
+            else:
+                own[metric].append(run)
+    return own, other
+
+
+def class_has_spec(class_file, spec):
+    """False only when we know the class and the spec isn't one of its specs."""
+    specs = payload.SPECS.get(class_file)
+    return not (specs and spec) or spec_display(spec) in specs
+
+
 def raid_numbers(zone):
     """(bosses killed, bosses, best average percentile, median average, main spec) from a
-    zoneRankings answer, or None when they killed nothing at that difficulty."""
+    zoneRankings answer, or None when they killed nothing at that difficulty. For a one-boss raid
+    (an encounterRankings answer): (1, 1, best percentile, median percentile, main spec, amount),
+    amount = the DPS or HPS of the kill with the best percentile (a whole raid has none: None)."""
+    if zone and "ranks" in zone:
+        kills = [r for r in zone.get("ranks") or [] if r.get("rankPercent") is not None]
+        if not kills:
+            return None
+        specs = [r.get("spec") for r in kills if r.get("spec")]
+        spec = max(set(specs), key=specs.count) if specs else ""
+        best = max(kills, key=lambda r: r["rankPercent"])
+        return (1, 1, best["rankPercent"], zone.get("medianPerformance"), spec_display(spec), best.get("amount"))
     rankings = (zone or {}).get("rankings") or []
     killed = [r for r in rankings if r.get("totalKills")]
     if not killed:
@@ -348,27 +450,44 @@ def raid_numbers(zone):
     specs = [r.get("spec") for r in killed if r.get("spec")]
     spec = max(set(specs), key=specs.count) if specs else ""
     return (len(killed), len(rankings), zone.get("bestPerformanceAverage"),
-            zone.get("medianPerformanceAverage"), spec_display(spec))
+            zone.get("medianPerformanceAverage"), spec_display(spec), None)
+
+
+def kill_count(n):
+    return "1 kill" if n == 1 else f"{n} kills"
+
+
+def raid_query(encounter_id, answer=None):
+    """The part of a raid page link after the player: zone and difficulty, plus the boss for a
+    one-boss raid (its zone comes with the answer; Warcraft Logs shows the newest zone without)."""
+    first, difficulty = raid_target(encounter_id)
+    if first < 1000:
+        return f"?zone={first}&difficulty={difficulty}"
+    zone = (answer or {}).get("zone")
+    return (f"?zone={zone}" if zone else "?") + f"{'&' if zone else ''}boss={first}&difficulty={difficulty}"
 
 
 def raid_summary(member, runs, metrics, region, encounter_id):
     zone_id, difficulty = raid_target(encounter_id)
+    boss = raid_boss(encounter_id)
     main = raid_numbers(runs.get(metrics[0]))
     if not main:
         return None
-    kills, bosses, best, median, spec = main
+    kills, bosses, best, median, spec, amount = main
     also = []
     for other in metrics[1:]:
         numbers = raid_numbers(runs.get(other))
         if numbers:
-            also.append({"metric": other, "amount": numbers[3], "percent": numbers[2]})
+            also.append({"metric": other, "amount": numbers[3], "percent": numbers[2], "bestAmount": numbers[5]})
     return {
         "featured": {
             "raid": True, "kills": kills, "bosses": bosses, "best": best, "median": median,
             "spec": spec, "metric": metrics[0], "also": also,
-            "url": character_url(region, member.realm_slug, member.name) + f"?zone={zone_id}&difficulty={difficulty}",
+            "amount": amount,  # one-boss raid: DPS or HPS of the best kill
+            "url": character_url(region, member.realm_slug, member.name) + raid_query(encounter_id, runs.get(metrics[0])),
         },
-        "reason": f"{kills}/{bosses} bosses killed",
+        "reason": kill_count(len((runs.get(metrics[0]) or {}).get('ranks') or [])) if boss
+        else f"{kills}/{bosses} bosses killed",
     }
 
 

@@ -17,6 +17,7 @@ import inbox  # noqa: E402
 folder = tempfile.mkdtemp()
 shots = os.path.join(folder, "Screenshots")
 os.mkdir(shots)
+inbox.CHECKED_FILE = os.path.join(folder, "checked-screenshots.json")
 inbox.CHECK_EVERY = 0.01
 inbox._keep_awake = lambda: None
 inbox.decode_file = os.path.basename  # every screenshot holds a code: its own file name
@@ -79,6 +80,13 @@ failing["listdir"] = inbox.REPORT_AFTER * 3
 save("later.jpg")
 wait_for("code read after a long failure", lambda: "later.jpg" in pages)
 assert messages == [f"Can't read {shots} - still trying", "The Screenshots folder can be read again"], messages
+
+# 4. A failed look does not make PugLogs forget which screenshots it has already read.
+box = inbox.Inbox(shots, pages.append, messages.append)
+box._checked = {"yours.jpg": [1, 1]}
+failing["listdir"] = 1
+box._clear([])
+assert box._checked == {"yours.jpg": [1, 1]}, box._checked
 
 assert crashes == [], crashes
 print("ok")

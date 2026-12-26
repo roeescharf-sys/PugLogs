@@ -7,7 +7,11 @@
 local _, ns = ...
 
 local QUIET_ZONE = 4       -- white border, in squares
-local MAX_PAGE_BYTES = 350 -- keeps each code small; big queues use several codes in a row
+-- Bytes per code. A code holds about 30 players, so most lists need one screenshot; longer lists
+-- use several codes in a row, a second apart. (It was 350, about 6 players: a list of 25 took four
+-- screenshots for every change and the paste box waited 6 seconds for its four.) Codes of this
+-- size and larger were read from WoW-quality JPGs at every screen size tried.
+local MAX_PAGE_BYTES = 1500
 local DEBOUNCE = 1.5       -- seconds to wait for more applicant changes before capturing
 local EC_LEVEL = 2         -- QR error correction level M
 local SETTLE_FRAMES = 2    -- rendered frames the code is on screen before the screenshot
@@ -17,6 +21,7 @@ local STYLES = {
 	subtle = { background = 0.05, squares = 0.11, module = 2 },
 	classic = { background = 1, squares = 0, module = 2 },
 }
+local QR_TOP = 100 -- screenshot pixels between the top of the screen and the code (the app expects this)
 local FAILSAFE = 4         -- give up on a capture if WoW doesn't report the screenshot
 
 local qrFrame
@@ -30,6 +35,11 @@ local pendingTimer
 local batchCounter = 0
 local failsafeTimer
 local verbose = false       -- /pl test prints each step
+-- WoW's loading screen covers the code, so screenshots taken during it only show the loading
+-- screen (they used to pile up in the Screenshots folder). GetTime() when it came up, or nil.
+local loadingSince
+local LOADING_MAX = 120     -- seconds: a loading screen that never reported its end stops blocking updates
+local sendAfterCapture = false -- the list changed while a capture ran: send it once that one is done
 
 -- QR drawing -------------------------------------------------------------------
 
@@ -37,7 +47,6 @@ local function CreateQRFrame()
 	local frame = CreateFrame("Frame", "PugLogsQRFrame", UIParent)
 	frame:SetFrameStrata("TOOLTIP")
 	frame:SetFrameLevel(10000) -- the highest: cursor rings (e.g. EllesmereUI's, at 9999) can't cover the code
-	frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
 	frame:Hide()
 	frame.bg = frame:CreateTexture(nil, "BACKGROUND")
 	frame.bg:SetAllPoints()
@@ -70,6 +79,10 @@ local function DrawMatrix(matrix)
 	local renderScale = tonumber(GetCVar("renderScale")) or 1
 	local pixels = math.ceil(style.module / math.min(1, math.max(renderScale, 0.25)))
 	local unit = pixels * UIParent:GetHeight() / physicalHeight -- one square, in UI units
+	-- QR_TOP screenshot pixels below the top edge: other addons put bars in the very corner.
+	local top = math.ceil(QR_TOP / math.min(1, math.max(renderScale, 0.25))) * UIParent:GetHeight() / physicalHeight
+	qrFrame:ClearAllPoints()
+	qrFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, -top)
 	qrFrame:SetSize((n + 2 * QUIET_ZONE) * unit, (n + 2 * QUIET_ZONE) * unit)
 
 	-- One texture per horizontal run of black squares keeps the texture count low.
@@ -208,7 +221,9 @@ local function CollectGroup()
 		local name, realm = UnitName(unit)
 		local _, classFile = UnitClass(unit)
 		name, realm, classFile = Clean(name), Clean(realm), Clean(classFile)
-		if name and classFile then
+		-- Follower dungeon NPCs (e.g. "Crenna Earth-Daughter") have no logs: don't spend lookups on them.
+		local npc = Clean(UnitInPartyIsAI and UnitInPartyIsAI(unit)) or not Clean(UnitIsPlayer(unit))
+		if name and classFile and not npc then
 			local summary = C_PlayerInfo and C_PlayerInfo.GetPlayerMythicPlusRatingSummary
 				and C_PlayerInfo.GetPlayerMythicPlusRatingSummary(unit)
 			local score = math.floor(Clean(summary and summary.currentSeasonScore) or 0)
@@ -231,7 +246,8 @@ local function CollectAll(forRequest)
 	end
 	local group = CollectGroup()
 	if #group > 0 then
-		dungeon = dungeon or ns.GetGroupDungeon()
+		local groupDungeon = ns.GetGroupDungeon() -- (asked even with a listing: it remembers the listing's dungeon)
+		dungeon = dungeon or groupDungeon
 		if dungeon then
 			for _, line in ipairs(group) do
 				lines[#lines + 1] = line
@@ -239,6 +255,11 @@ local function CollectAll(forRequest)
 		end
 	end
 	return dungeon, lines, filtered
+end
+
+-- What an automatic update holds, as one string: an update is only sent when this changes.
+local function Signature(dungeon, lines, filtered)
+	return (dungeon and dungeon.name or "-") .. "\n" .. filtered .. "\n" .. table.concat(lines, "\n")
 end
 
 local function BuildPages(dungeon, lines, filtered, flags)
@@ -274,15 +295,19 @@ end
 
 -- Capturing ------------------------------------------------------------------------
 
+local function Loading()
+	return loadingSince ~= nil and GetTime() - loadingSince < LOADING_MAX
+end
+
 local function CanCapture()
-	if InCombatLockdown() then
+	if InCombatLockdown() or Loading() then
 		return false
 	end
 	local ok, active = pcall(C_ChallengeMode.IsChallengeModeActive)
 	return not (ok and active)
 end
 
-local SendNow
+local SendNow, ScheduleSend, StopCapture
 local queuedRequest -- a request flag waiting for the running capture to finish
 
 -- Paste-request tracing in chat, for bug reports: /pl debug on|off (off by default).
@@ -296,6 +321,8 @@ ns.pasteRequests = {} -- paste request ID -> GetTime() when it was made
 local lastProgressAt -- GetTime() when the running capture last drew a code
 local pagesFlag -- request flag carried by the running capture ("R" = paste box), if any
 local STALE_AFTER = FAILSAFE + 3
+local lastRequestAt -- GetTime() of your last paste request as a group member (it carried the applicants)
+local REQUEST_HOLD = 17 -- seconds: the app keeps copying for a paste request for 15 (PASTE_WAIT in app.py)
 
 -- delivered: every screenshot of this capture was saved (so the companion can read it now).
 local function FinishCapture(delivered)
@@ -318,10 +345,14 @@ local function FinishCapture(delivered)
 	if queuedRequest then
 		local flag = queuedRequest
 		queuedRequest = nil
+		sendAfterCapture = false -- a paste request carries the whole list anyway
 		if flag == "R" then
 			Trace("update finished - sending the waiting request")
 		end
 		C_Timer.After(0.2, function() ns.SendRequest(flag) end)
+	elseif sendAfterCapture then
+		sendAfterCapture = false
+		C_Timer.After(0.2, ScheduleSend) -- the list changed while this capture ran
 	end
 	verbose = false
 	if failsafeTimer then
@@ -352,6 +383,18 @@ end
 -- code on the very next frame (WoW captures the frame on screen when Screenshot() is called;
 -- saving the file afterwards can take a while, and the code needn't stay up for that).
 local awaitingShot = false
+-- The times of PugLogs' own screenshots, for the PugLogs app. It deletes every screenshot it reads
+-- a code in. One it can't read a code in looks like a screenshot of yours, so the app reads these
+-- times (WoW saves them at /reload and logout) to know which leftover files are safe to delete.
+local MAX_SHOTS = 2000
+local function RememberShot(at)
+	local shots = PugLogsDB.shots or {}
+	PugLogsDB.shots = shots
+	shots[#shots + 1] = at
+	if #shots > MAX_SHOTS then
+		table.remove(shots, 1)
+	end
+end
 -- WoW names screenshots by the second (WoWScrnShot_MMDDYY_HHMMSS), so a second screenshot in
 -- the same second overwrites the first - and that QR code is lost. One screenshot per second.
 local lastShotSecond
@@ -367,15 +410,23 @@ frameWaiter:SetScript("OnUpdate", function(self)
 	if self.frames < SETTLE_FRAMES then
 		return
 	end
+	if Loading() or not qrFrame:IsVisible() then
+		-- A loading screen or the hidden interface (Alt+Z) would leave the code out of the
+		-- screenshot: no screenshot now, the list is sent again later.
+		StopCapture()
+		return
+	end
 	if time() == lastShotSecond then
 		return -- wait for the next second, so this screenshot gets its own file name
 	end
 	lastShotSecond = time()
+	RememberShot(lastShotSecond)
 	-- Mark that we're waiting before asking: WoW can report the screenshot during the call.
 	awaitingShot = true
 	self.shotTaken = true
 	local shotOK, err = pcall(Screenshot)
 	if not shotOK then
+		table.remove(PugLogsDB.shots) -- no file was written
 		awaitingShot = false
 		self:Hide()
 		ns.Print("Screenshot failed: " .. tostring(err))
@@ -385,6 +436,21 @@ frameWaiter:SetScript("OnUpdate", function(self)
 		ns.Print("Screenshot requested.")
 	end
 end)
+
+-- Ends the running capture without (another) screenshot. An automatic update is sent again the
+-- next time anything changes (or after the loading screen), even if the list stays the same.
+function StopCapture()
+	local update = pages ~= nil and pagesFlag == nil
+	if qrFrame then
+		qrFrame:Hide()
+	end
+	frameWaiter:Hide()
+	awaitingShot = false
+	FinishCapture()
+	if update then
+		lastSignature = nil
+	end
+end
 
 local function CaptureNextPage()
 	-- The paste box is waiting: its request carries the whole applicant list, so the rest of
@@ -424,7 +490,9 @@ local function CaptureNextPage()
 			qrFrame:Hide()
 			frameWaiter:Hide()
 			awaitingShot = false
-			ns.Print("No screenshot was taken, so the window wasn't updated. Try /pl test.")
+			if not Loading() then
+				ns.Print("No screenshot was taken, so the window wasn't updated. Try /pl test.")
+			end
 			FinishCapture()
 		end
 	end)
@@ -435,15 +503,10 @@ end
 -- dropQueued: the caller is a request about to be sent itself, so a waiting one isn't needed.
 local function ClearStaleCapture(dropQueued)
 	if pages and lastProgressAt and GetTime() - lastProgressAt > STALE_AFTER then
-		if qrFrame then
-			qrFrame:Hide()
-		end
-		frameWaiter:Hide()
-		awaitingShot = false
 		if dropQueued then
 			queuedRequest = nil
 		end
-		FinishCapture() -- sends a still-waiting request right after
+		StopCapture() -- sends a still-waiting request right after
 	end
 end
 
@@ -451,16 +514,25 @@ function SendNow(force)
 	pendingTimer = nil
 	ClearStaleCapture()
 	if pages then
-		return -- a capture is already running; the next change will trigger another
+		-- A capture is running: send the newest list right after it. (Dropping it left new
+		-- applicants unknown to the app until the paste box asked, so the paste had to wait for them.)
+		sendAfterCapture = true
+		return
 	end
 	if not (ns.LiveActive() or ns.GroupLookupsActive()) then
 		return -- live lookups off, or you can't invite and aren't in a group: no screenshots
 	end
 	if not CanCapture() then
-		return -- retried when combat ends
+		return -- retried when combat or the loading screen ends
+	end
+	if not force and not ns.LiveActive() and lastRequestAt and GetTime() - lastRequestAt < REQUEST_HOLD then
+		-- As a group member the update holds only your group. The app would swap it for the
+		-- applicants the paste box just sent, while it is still copying their runs: send it after.
+		pendingTimer = C_Timer.NewTimer(REQUEST_HOLD - (GetTime() - lastRequestAt) + 0.1, function() SendNow(false) end)
+		return
 	end
 	local dungeon, lines, filtered = CollectAll(false)
-	local signature = (dungeon and dungeon.name or "-") .. "\n" .. filtered .. "\n" .. table.concat(lines, "\n")
+	local signature = Signature(dungeon, lines, filtered)
 	if signature == lastSignature and not force then
 		return
 	end
@@ -474,7 +546,7 @@ function SendNow(force)
 	CaptureNextPage()
 end
 
-local function ScheduleSend()
+function ScheduleSend()
 	if pendingTimer then
 		pendingTimer:Cancel()
 	end
@@ -493,11 +565,21 @@ events:RegisterEvent("PARTY_LEADER_CHANGED") -- becoming leader or assistant sta
 events:RegisterEvent("GROUP_ROSTER_UPDATE")
 events:RegisterEvent("SCREENSHOT_SUCCEEDED")
 events:RegisterEvent("SCREENSHOT_FAILED")
+events:RegisterEvent("LOADING_SCREEN_ENABLED")
+events:RegisterEvent("LOADING_SCREEN_DISABLED")
 events:SetScript("OnEvent", function(_, event, arg1)
 	if event == "ADDON_LOADED" then
 		if arg1 == "PugLogs" then
 			PugLogsDB = PugLogsDB or {} -- the live default is decided at login (Core.lua)
 		end
+	elseif event == "LOADING_SCREEN_ENABLED" then
+		loadingSince = GetTime()
+		if pages and not awaitingShot then
+			StopCapture() -- its screenshot would show the loading screen, not the code
+		end
+	elseif event == "LOADING_SCREEN_DISABLED" then
+		loadingSince = nil
+		ScheduleSend() -- whatever changed meanwhile, and an update the loading screen stopped
 	elseif event == "SCREENSHOT_SUCCEEDED" or event == "SCREENSHOT_FAILED" then
 		if pages and awaitingShot then
 			awaitingShot = false
@@ -506,6 +588,9 @@ events:SetScript("OnEvent", function(_, event, arg1)
 				failsafeTimer = nil
 			end
 			qrFrame:Hide()
+			if event == "SCREENSHOT_FAILED" and PugLogsDB.shots then
+				table.remove(PugLogsDB.shots) -- no file was written
+			end
 			if verbose then
 				ns.Print(event == "SCREENSHOT_SUCCEEDED" and "Screenshot saved." or "WoW reported that the screenshot failed.")
 			end
@@ -520,9 +605,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
 			C_Timer.After(0.2, CaptureNextPage)
 		end
 	else
-		if event == "GROUP_ROSTER_UPDATE" and not IsInGroup() then
-			PugLogsDB.groupDungeon = nil -- left the group: forget its dungeon
-		end
+		ns.RememberGroupDungeon() -- the listing's dungeon, kept for the group after the listing ends
 		ScheduleSend()
 	end
 end)
@@ -595,7 +678,15 @@ function ns.SendRequest(flag)
 		dungeon, lines, filtered = CollectAll(true)
 	end
 	if dungeon then
-		lastSignature = (dungeon.name or "-") .. "\n" .. filtered .. "\n" .. table.concat(lines, "\n")
+		-- The next automatic update is only needed once its own list changes. As a group member
+		-- that list is just your group: compared with this request's list (applicants too) it
+		-- always looked new, went out right after the request and replaced the applicants in the app.
+		if ns.LiveActive() then
+			lastSignature = Signature(dungeon, lines, filtered)
+		else
+			lastSignature = Signature(CollectAll(false))
+			lastRequestAt = GetTime()
+		end
 		pages = BuildPages(dungeon, lines, filtered, flag)
 	else
 		batchCounter = batchCounter + 1

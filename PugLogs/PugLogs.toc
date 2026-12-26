@@ -7,13 +7,14 @@
 ## X-Website: https://github.com/roeescharf-sys/PugLogs
 ## X-Curse-Project-ID: 1749845
 ## X-Wago-ID: jK8Wv46y
-## Version: 0.9.19
+## Version: 0.10.0
 ## SavedVariables: PugLogsDB
 
 ErrorLog.lua
 Libs\qrencode.lua
 Data\Season.lua
 Data\RealmsEU.lua
+Data/SyncedLogs.lua
 Core.lua
 CopyPopup.lua
 Menu.lua

@@ -10,10 +10,12 @@ Group Finder.
 
 PugLogs comes in two parts:
 
-- **The addon** (this download): filters, the applicant panel, My players and Check logs links.
-  These work on their own.
-- **The free PugLogs app** for Windows and macOS: looks your applicants up on Warcraft Logs and
-  hands the results to the addon. WoW addons can't go online, so the runs need the app.
+- **The addon** (this download): filters, the applicant panel (with Logs, Invite/Decline, applicant
+  notes, and Main M+ Rating from Raider.IO), My players and Check logs links. These work on their own.
+- **The free PugLogs app** for Windows and macOS: fetches runs from Warcraft Logs using your own
+  free API key — either via **Sync to WoW** (pull leaderboards for your chosen key range, dungeons,
+  classes/specs and DPS/HPS/Boss DPS into the addon, then close the app with no barcodes, no
+  screenshots and no pasting) or via **Live mode** (look up any applicant on demand).
   Download: https://github.com/roeescharf-sys/PugLogs/releases/latest
 
 ![The PugLogs app window](https://raw.githubusercontent.com/roeescharf-sys/PugLogs/main/docs/images/app-light.png)
@@ -68,10 +70,13 @@ Next to the Group Finder, PugLogs shows its own list of your applicants:
 
 - **Without the filtered ones**, grouped by role (tanks, healers, DPS).
 - **Sort by Log, DPS, Rating, iLvl, Role or Applied order.** A group that applied together is
-  sorted by its best member and stays together.
-- Each row: role, name in class colour, item level, rating and their run (key, timed or over,
-  percentile, DPS or HPS). `!` = run in another role, `*` = another spec.
-- **Invite (+) and Decline (x)** buttons on each application.
+  sorted by its best member and stays together. Alts with a higher main (via Raider.IO) show their
+  main's rating next to theirs and sort by the higher of the two.
+- Each row: role, name in class colour (with a note icon if they wrote an applicant note — full note
+  in the tooltip), item level, rating and their run (key, timed or over, percentile, DPS or HPS).
+  `!` = run in another role, `*` = another spec. If they timed a higher key live in WoW than your
+  synced log, it shows as `+22 (+21)`.
+- **Logs, Invite (+) and Decline (x)** buttons on each application.
 - Hover a row for the full tooltip. The footer counts the filtered applicants and lists them with
   the reason on hover.
 - It sits beside Raider.IO's profile window when that's open. Drag it anywhere; close it with its
@@ -95,10 +100,8 @@ Filtered applicants are never looked up, so they cost no API points. To see why 
 filtered, hover the panel's footer, e.g. "item level 325 < 330" or "a Frost Mage is already in your
 group (Anna)". The filters are for Mythic+ only: in a raid listing every applicant is looked up.
 
-They are also hidden from Blizzard's Group Finder list (on by default; a group is hidden if any
-member doesn't match), and you can sort Blizzard's list by role, rating or log. If the Group Finder
-shows errors, turn off "Hide filtered applicants from the Group Finder list" in `/pl opt` and use
-the panel - it never changes Blizzard's list.
+They are hidden and sorted in the PugLogs panel only: PugLogs never changes Blizzard's Group Finder
+list (since Midnight that makes the Group Finder show Lua errors).
 
 ---
 

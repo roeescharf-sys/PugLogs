@@ -9,33 +9,45 @@ every applicant: hover them and you see their run, or read the whole list in a p
 Group Finder.
 
 PugLogs has two parts: the **WoW addon**, and the free **PugLogs app** for Windows and macOS. WoW
-addons can't go online, so the app looks your applicants up on Warcraft Logs. Its window updates by
-itself; to get the results into WoW's tooltips and panel, click **Paste logs** and press
-Cmd+V / Ctrl+V (addons can only take in pasted text). Filters, the applicant panel, My players and
-Check logs work without the app.
+addons can't go online, so the app fetches runs from Warcraft Logs using your own free API key.
+You can use it in **Sync mode** (recommended: pull leaderboards for your chosen key range, dungeons,
+classes/specs and DPS/HPS/Boss DPS directly into WoW, then turn off live lookups and close the app
+— no barcodes, no screenshots and no pasting), or in **Live mode** (look up any applicant on demand
+and paste into WoW with Cmd+V / Ctrl+V). Filters, the applicant panel, My players and Check logs
+work without the app.
 
 ![The PugLogs app window](docs/images/app-light.png)
 
 ## What it does
 
-**Warcraft Logs runs** (with the app)
+**Warcraft Logs runs**
+- **Sync to WoW (no app while playing, no barcodes, no pasting):** pick your region, key range
+  (e.g. +22 to +24), dungeons, classes/specs and metrics (DPS, HPS, Boss DPS per role) and sync
+  directly into the addon. Supports automatic hourly/daily sync with checkpoint resume, per-dungeon
+  coverage counts, and one-click single-dungeon sync.
+- **Live WoW key-level check:** automatically compares Blizzard's live highest key in your dungeon
+  against your synced log, so if someone timed a higher key today you immediately see `+22 (+21)`
+  in the panel and tooltip.
 - **Their highest timed run in the dungeon you listed**: you list a Murder Row, you see their
   highest timed Murder Row - in the applicant tooltip, the PugLogs panel and the app
   window. Runs in the role they applied as come first; if they have none, another role's run is
   shown with a warning ([which run is shown](#which-run-is-shown)).
-- **DPS, or HPS for healers**, with the percentile Warcraft Logs shows on the log. Per role you
-  choose DPS, HPS or both (e.g. a tank's DPS and HPS).
+- **DPS, Boss DPS, and HPS**, with the percentile Warcraft Logs shows on the log. Per role you
+  choose DPS, Boss DPS, HPS or any combination (e.g. a tank's DPS and HPS).
 - **Warnings** when the run was played in another role (red) or another spec (orange), and
   "No logs" / "Logs hidden" shown as such.
 - **Saved lookups:** someone who applies again shows their run right away, with no new paste and no
   API points (kept 1 day by default, up to 365). **Look up logs again** fetches one player fresh.
-- **Your group:** the players in your party are looked up too, for your group's dungeon.
+- **Yourself and your group:** hover your own unit frame or anyone in your party to see their run
+  for your group's dungeon.
 - **Raids** (off by default): bosses killed at your difficulty and their average parse.
 
 **In WoW** (no app needed unless noted)
 - **Applicant panel** next to the Group Finder: your applicants without the filtered ones, grouped
-  by role, sorted by Log, DPS, Rating, iLvl, Role or Applied order, with **Invite** and **Decline**
-  buttons.
+  by role, sorted by Log, DPS, Rating, iLvl, Role or Applied order, with **Logs**, **Invite (+)**
+  and **Decline (x)** buttons, **applicant notes** (icon in the row, full note in the tooltip),
+  and **Main M+ Rating** (from Raider.IO, shown next to alts' ratings and used when sorting by
+  Rating).
 - **Filters:** minimum item level, minimum M+ rating, roles, classes and specs, specs (or classes)
   already in your group, and minimum DPS (needs the app). Filtered applicants are never looked up.
 - **My players:** mark anyone **Good**, **Okay** or **Avoid** with a note; it shows in their
@@ -295,19 +307,14 @@ hide it, put it back in its automatic spot after dragging, and turn off Invite a
   pasted run (or with hidden/no logs) aren't filtered by it.
 - **Roles** they applied as, **classes** and **specs** (ticking a class ticks all its specs;
   Select all / Clear all)
-- **Hide filtered applicants** from the Group Finder list (on by default). A group that applied
-  together is hidden if any member doesn't match.
 - **Hide specs already in your group** (on by default), or whole classes (off by default) - you
   included. Updates as players join or leave, and chat says so; someone who declines your invite
   never counts. Other players' specs come from what they applied with, or from a quick background
   inspect.
-- **Sort the applicant list by** Blizzard's order (default), role, M+ rating or log (after Paste
-  logs). A group counts as its best member.
 
-Hiding and sorting change Blizzard's own list. Since Midnight this can make the Group Finder show a
-Lua error ("attempt to compare a secret number value"). If you see it, untick **Hide filtered
-applicants** and use Blizzard's order - the PugLogs panel shows the same filtered, sorted list and
-never touches Blizzard's.
+Filtered applicants are hidden and sorted in the PugLogs panel only. PugLogs never changes
+Blizzard's Group Finder list: since Midnight that makes the Group Finder show Lua errors ("attempt
+to compare a secret number value").
 
 "Spec" is the spec a player is in when they apply, which can differ from the one they'd play.
 Filters are for Mythic+ listings, not raids. Filtered applicants are never sent to the app, so

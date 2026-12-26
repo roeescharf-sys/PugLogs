@@ -74,10 +74,30 @@ def set_on_top(on):
 # old Internet Explorer engine, which can't run the PugLogs page (an empty window).
 _GUI = "edgechromium" if sys.platform == "win32" else None
 
+LOGO = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "images", "logo.png")
 
-def show(url, log=print):
+
+def _start_options():
+    """Running from source on a Mac (companion/run.sh, or the PugLogs app that tools/make_mac_app.sh
+    makes), macOS sees Python, not PugLogs: name the menus PugLogs ("Quit PugLogs") and show the logo
+    in the Dock. The packaged app has its own name and icon."""
+    if sys.platform != "darwin" or getattr(sys, "frozen", False):
+        return {}
+    try:
+        from Foundation import NSBundle
+        bundle = NSBundle.mainBundle()
+        info = bundle.localizedInfoDictionary() or bundle.infoDictionary()
+        if info is not None and not info.get("CFBundleName"):
+            info["CFBundleName"] = "PugLogs"
+    except Exception:
+        pass
+    return {"icon": LOGO} if os.path.isfile(LOGO) else {}
+
+
+def show(url, log=print, on_close=None):
     """Opens the PugLogs window and returns True when the user closes it. If the window
-    can't be shown, opens the page in the default web browser instead and returns False."""
+    can't be shown, opens the page in the default web browser instead and returns False.
+    on_close runs when the window closes, also when PugLogs quits from its menu or the Dock."""
     global _window, _url
     _url = url
     if webview is None:
@@ -90,7 +110,11 @@ def show(url, log=print):
             on_top=is_on_top(), background_color="#111317", text_select=True,
         )
         _window.events.shown += shown.set
-        webview.start(gui=_GUI)
+        if on_close is not None:
+            # On a Mac, Quit (menu, Dock, logging out) ends the program right after this event,
+            # without Python's atexit.
+            _window.events.closing += on_close
+        webview.start(gui=_GUI, **_start_options())
     except Exception as e:
         log(f"The PugLogs window couldn't open ({type(e).__name__}: {e}) - "
             "opening it in your web browser instead.")
@@ -122,11 +146,13 @@ def choose_folder(title="Choose your World of Warcraft folder"):
 
 
 def bring_to_front():
-    """Shows the PugLogs window above other windows (or the page in the browser)."""
+    """Shows the PugLogs window above other windows (or the page in the browser). False if
+    there's nothing to show (PugLogs runs without a window)."""
     if _window is None:
         if _url:
             webbrowser.open(_url)
-        return
+            return True
+        return False
     try:
         _window.restore()
         _window.show()
@@ -134,7 +160,8 @@ def bring_to_front():
             _window.on_top = True
             threading.Timer(3, lambda: setattr(_window, "on_top", False)).start()
     except Exception:
-        pass
+        return False
+    return True
 
 
 def _native_message(title, message):

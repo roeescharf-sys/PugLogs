@@ -125,12 +125,21 @@ def as_list(value):
     return []
 
 
-def read_errors(path):
+def read_saved(path):
+    """PugLogsDB from a SavedVariables file ({} if it isn't there)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         data = parse_saved_variables(f.read())
-    db = data.get("PugLogsDB") or {}
-    return [e for e in as_list(db.get("errors") if isinstance(db, dict) else None)
+    db = data.get("PugLogsDB")
+    return db if isinstance(db, dict) else {}
+
+
+def errors_in(db):
+    return [e for e in as_list(db.get("errors"))
             if isinstance(e, dict) and isinstance(e.get("message"), str)]
+
+
+def read_errors(path):
+    return errors_in(read_saved(path))
 
 
 def signature(entry):
@@ -154,6 +163,9 @@ def details(entry):
     return "\n".join(lines)
 
 
+_shots = {}  # SavedVariables file -> times of the screenshots the addon took (PugLogsDB.shots)
+
+
 def _load_seen():
     try:
         with open(SEEN_FILE, encoding="utf-8") as f:
@@ -168,9 +180,12 @@ def _save_seen(seen):
         json.dump(sorted(seen)[-500:], f)
 
 
-def check(wow_dir, seen, mtimes, log=print):
-    """Reads changed SavedVariables files; records errors not seen before. Returns how many."""
+def check(wow_dir, seen, mtimes, log=print, on_shots=None):
+    """Reads changed SavedVariables files; records errors not seen before. Returns how many.
+    on_shots: called with the times of the screenshots the addon took (PugLogsDB.shots, all
+    accounts together) when a file changed, so leftover ones can be deleted (inbox.set_own)."""
     new = 0
+    changed = False
     for path in glob.glob(os.path.join(wow_dir, "WTF", "Account", "*", "SavedVariables", "PugLogs.lua")):
         try:
             mtime = os.path.getmtime(path)
@@ -180,11 +195,13 @@ def check(wow_dir, seen, mtimes, log=print):
             continue
         mtimes[path] = mtime
         try:
-            entries = read_errors(path)
+            db = read_saved(path)
         except (OSError, LuaParseError) as e:
             log(f"Could not read the addon's saved errors: {e}")
             continue
-        for entry in entries:
+        changed = True
+        _shots[path] = [t for t in as_list(db.get("shots")) if isinstance(t, (int, float))]
+        for entry in errors_in(db):
             sig = signature(entry)
             if sig in seen:
                 continue
@@ -193,16 +210,18 @@ def check(wow_dir, seen, mtimes, log=print):
             report.record_text("playing WoW (PugLogs addon)", details(entry), sig)
     if new:
         _save_seen(seen)
+    if changed and on_shots:
+        on_shots([t for times in _shots.values() for t in times])
     return new
 
 
-def watch(wow_dir, log=print):
+def watch(wow_dir, log=print, on_shots=None):
     """Checks every CHECK_EVERY seconds, in a background thread."""
     def run():
         seen, mtimes = _load_seen(), {}
         while True:
             try:
-                check(wow_dir, seen, mtimes, log)
+                check(wow_dir, seen, mtimes, log, on_shots)
             except Exception:
                 report.record("reading the addon's saved errors")
             time.sleep(CHECK_EVERY)

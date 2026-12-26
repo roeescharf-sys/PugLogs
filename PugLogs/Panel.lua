@@ -49,6 +49,37 @@ local function Clean(value)
 	return value
 end
 
+-- Reads a player's main M+ rating from Raider.IO (if installed). Never errors if Raider.IO is
+-- missing or still loading.
+local function MainRatingInfo(fullName, charScore)
+	local rio = _G.RaiderIO
+	if not (rio and rio.GetProfile and fullName) then
+		return nil, nil
+	end
+	local name, realm = ns.SplitNameRealm(fullName)
+	local ok, profile = pcall(rio.GetProfile, name, realm)
+	local mp = ok and profile and profile.mythicKeystoneProfile
+	if not (mp and mp.hasRenderableData) then
+		return nil, nil
+	end
+	local mainCurr = (mp.mplusMainCurrent and mp.mplusMainCurrent.score) or mp.mainCurrentScore or 0
+	local mainPrev = (mp.mplusMainPrevious and mp.mplusMainPrevious.score) or mp.mainPreviousScore or 0
+	mainCurr = math.floor(mainCurr)
+	mainPrev = math.floor(mainPrev)
+	return (mainCurr > (charScore or 0)) and mainCurr or nil, (mainPrev > 0) and mainPrev or nil
+end
+
+local function ScoreHex(score)
+	local rio = _G.RaiderIO
+	if rio and rio.GetScoreColor and score then
+		local ok, r, g, b = pcall(rio.GetScoreColor, score)
+		if ok and r and g and b then
+			return ("%02x%02x%02x"):format(math.floor(r * 255), math.floor(g * 255), math.floor(b * 255))
+		end
+	end
+	return "ffd100"
+end
+
 -- Applicants -------------------------------------------------------------------------------
 
 -- Returns the applications to show (filtered and hidden Avoid ones left out), how many were
@@ -75,17 +106,28 @@ local function CollectApplications()
 			elseif ns.ApplicationAvoided and ns.ApplicationAvoided(id) then
 				avoided = avoided + 1
 			else
-				local app = { id = id, order = order, status = status, members = {} }
+				local comment = Clean(info.comment)
+				if comment == "" then
+					comment = nil
+				end
+				local app = { id = id, order = order, status = status, comment = comment, members = {} }
 				for memberIdx = 1, (Clean(info.numMembers) or 0) do
-					local name, classFile, _, _, itemLevel, _, _, _, _, role, _, score =
+					local name, classFile, _, _, itemLevel, _, _, _, _, role, _, score, _, _, _, specID =
 						C_LFGList.GetApplicantMemberInfo(id, memberIdx)
 					name = Clean(name)
 					if name then
+						local cleanRole = Clean(role)
+						local cleanSpecID = Clean(specID)
+						local specName = cleanSpecID and cleanSpecID > 0 and select(2, GetSpecializationInfoByID(cleanSpecID)) or nil
+						local cleanScore = math.floor(Clean(score) or 0)
+						local mainScore, mainPrev = MainRatingInfo(name, cleanScore)
 						local member = {
-							idx = memberIdx, name = name, class = Clean(classFile), role = Clean(role),
-							ilvl = math.floor(Clean(itemLevel) or 0), score = math.floor(Clean(score) or 0),
+							idx = memberIdx, name = name, class = Clean(classFile), role = cleanRole,
+							ilvl = math.floor(Clean(itemLevel) or 0), score = cleanScore,
+							mainScore = mainScore, mainPrev = mainPrev,
 						}
-						member.entry = ns.LiveEntry and ns.LiveEntry(name)
+						member.entry = ns.LiveEntry and ns.LiveEntry(name, nil, cleanRole, specName)
+						member.liveRun = ns.LiveApplicantDungeonRun and ns.LiveApplicantDungeonRun(id, memberIdx)
 						member.saved = ns.GetSavedPlayer and ns.GetSavedPlayer(name)
 						app.members[#app.members + 1] = member
 					end
@@ -109,7 +151,7 @@ local function SortValue(app, by)
 		elseif by == "dps" then
 			v = ns.EntryDamage(m.entry) or -1 -- HPS isn't damage
 		elseif by == "rating" then
-			v = m.score
+			v = math.max(m.score, m.mainScore or 0)
 		elseif by == "ilvl" then
 			v = m.ilvl
 		elseif by == "role" then
@@ -171,7 +213,19 @@ end
 -- in front when their highest run was over time; or why there's no run.
 local function RunText(m)
 	local e = m.entry
+	local live = m.liveRun
 	if not e then
+		if live and live.key then
+			return ("%s+%d|r |cff888888no log|r"):format(live.timed and "|cff4ec36a" or "|cffe0624f", live.key)
+		end
+		if ns.HasSyncedLogs and ns.HasSyncedLogs() then
+			local dungeon = ns.GetListingTarget and ns.GetListingTarget()
+			if dungeon and ns.SyncedLogs.dungeons and not ns.SyncedLogs.dungeons[dungeon.wclEncounterID] then
+				return "|cff888888not synced|r"
+			end
+			local rng = ns.SyncedRangeText and ns.SyncedRangeText()
+			return "|cff888888" .. (rng and ("no " .. rng .. " log") or "no synced log") .. "|r"
+		end
 		return "|cff888888not loaded|r"
 	elseif e.off then
 		return "|cff888888off|r"
@@ -184,16 +238,22 @@ local function RunText(m)
 	elseif e.none then
 		return e.raid and "|cff888888no kills|r" or "|cff888888no logs|r"
 	end
-	if e.raid then -- "7/10 89": bosses killed, best average percentile
-		return ("|cffffffff%d/%d|r |cff%s%d|r"):format(e.key or 0, e.seconds or 0, ns.PercentColor(e.percent), math.floor(e.percent or 0))
+	if e.raid then -- "7/10 89": bosses killed, best average percentile; a one-boss raid adds "412K"
+		local amount = e.raidAmount and (" |cffffffff%dK|r%s"):format(math.floor(e.raidAmount / 1000), e.hps and " |cff888888HPS|r" or "") or ""
+		return ("|cffffffff%d/%d|r |cff%s%d|r%s"):format(e.key or 0, e.seconds or 0, ns.PercentColor(e.percent), math.floor(e.percent or 0), amount)
 	end
 	local over = e.over and e.over.key and ("|cffe0624f+%d|r "):format(e.over.key) or ""
-	local key = over .. ("%s+%d|r"):format(e.timed and "|cff4ec36a" or "|cffe0624f", e.key or 0)
-	if e.noLog then
-		if not e.logKey then
-			return key .. " |cff888888no log|r"
+	local key
+	if ns.IsHigherLiveRun and ns.IsHigherLiveRun(live, e) then
+		key = ("%s+%d|r |cff888888(+%d)|r"):format(live.timed and "|cff4ec36a" or "|cffe0624f", live.key, e.key or 0)
+	else
+		key = over .. ("%s+%d|r"):format(e.timed and "|cff4ec36a" or "|cffe0624f", e.key or 0)
+		if e.noLog then
+			if not e.logKey then
+				return key .. " |cff888888no log|r"
+			end
+			key = key .. (" |cff888888(+%d)|r"):format(e.logKey)
 		end
-		key = key .. (" |cff888888(+%d)|r"):format(e.logKey)
 	end
 	local pct = e.percent and ("|cff%s%d|r"):format(ns.PercentColor(e.percent), math.floor(e.percent)) or "-"
 	local dps = e.dps and (" |cffffffff%dK|r%s"):format(math.floor(e.dps / 1000), e.hps and " |cff888888HPS|r" or (e.boss and " |cff888888Boss|r" or "")) or ""
@@ -203,7 +263,7 @@ end
 
 local function CreateRow(index)
 	local row = CreateFrame("Button", nil, panel)
-	row:SetSize(330, ROW_HEIGHT)
+	row:SetSize(418, ROW_HEIGHT)
 	row:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -54 - (index - 1) * ROW_HEIGHT)
 	row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
 
@@ -211,15 +271,33 @@ local function CreateRow(index)
 	row.role:SetPoint("LEFT", 2, 0)
 	row.name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 	row.name:SetPoint("LEFT", 22, 0)
-	row.name:SetWidth(100)
+	row.name:SetWidth(112)
 	row.name:SetJustifyH("LEFT")
 	row.name:SetWordWrap(false)
 	row.ilvl = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	row.ilvl:SetPoint("LEFT", 124, 0)
+	row.ilvl:SetPoint("LEFT", 136, 0)
 	row.score = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	row.score:SetPoint("LEFT", 152, 0)
+	row.score:SetPoint("LEFT", 164, 0)
 	row.run = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	row.run:SetPoint("LEFT", 186, 0)
+	row.run:SetPoint("LEFT", 238, 0)
+
+	-- Check logs button: opens the copyable Warcraft Logs link for this dungeon.
+	row.logs = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+	row.logs:SetSize(36, 18)
+	row.logs:SetPoint("RIGHT", row, "RIGHT", -48, 0)
+	row.logs:SetText("Logs")
+	row.logs:SetScript("OnClick", function(self)
+		if self.fullName and ns.ShowLogsFor then
+			ns.ShowLogsFor(self.fullName)
+		end
+	end)
+	row.logs:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText("Check logs")
+		GameTooltip:AddLine("Opens a copyable Warcraft Logs link for this player in your dungeon.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	row.logs:SetScript("OnLeave", GameTooltip_Hide)
 
 	-- Invite / decline from the panel (unless turned off in /pl opt).
 	row.invite = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
@@ -271,6 +349,16 @@ local function CreateRow(index)
 		end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText(self.fullName or "")
+		if self.mainScore then
+			GameTooltip:AddDoubleLine("Main M+ Rating:", ("|cff%s%d|r"):format(ScoreHex(self.mainScore), self.mainScore), 1, 0.82, 0, 1, 1, 1)
+		elseif self.mainPrev then
+			GameTooltip:AddDoubleLine("Main Prev Season:", ("|cff%s%d|r"):format(ScoreHex(self.mainPrev), self.mainPrev), 0.7, 0.7, 0.7, 1, 1, 1)
+		end
+		if self.comment then
+			GameTooltip:AddLine(" ")
+			GameTooltip:AddLine("Applicant note:", 1, 0.82, 0)
+			GameTooltip:AddLine(self.comment, 1, 1, 1, true)
+		end
 		if ns.AddApplicantTooltip then
 			ns.AddApplicantTooltip(self.applicantID, self.memberIdx)
 		end
@@ -314,8 +402,9 @@ local function RefreshPlayers()
 		row.ilvl:SetWordWrap(false)
 		row.score:SetText("")
 		row.run:SetText(saved.note or "")
-		row.run:SetWidth(140)
+		row.run:SetWidth(160)
 		row.run:SetWordWrap(false)
+		row.logs:Hide()
 		row.invite:Hide()
 		row.decline:Hide()
 		row:Show()
@@ -372,17 +461,25 @@ local function Refresh()
 		local app, m, n = item.app, item.member, item.num
 		local row = rows[index] or CreateRow(index)
 		rows[index] = row
-		row.applicantID, row.memberIdx, row.fullName, row.savedKey = app.id, m.idx, m.name, nil
+		row.applicantID, row.memberIdx, row.fullName, row.comment, row.mainScore, row.mainPrev, row.savedKey =
+			app.id, m.idx, m.name, app.comment, m.mainScore, m.mainPrev, nil
 		row.role:SetText(RoleText(m.role))
 		local shortName = m.name:match("^[^-]+") or m.name
-		row.name:SetText(("%s%s|c%s%s|r"):format(n > 1 and "  " or "", m.saved and (ns.MarkText(m.saved.mark) .. " ") or "",
-			ClassColor(m.class), shortName))
+		local noteIcon = (n == 1 and app.comment) and " |TInterface\\Buttons\\UI-GuildButton-PublicNote-Up:12:12|t" or ""
+		row.name:SetText(("%s%s|c%s%s|r%s"):format(n > 1 and "  " or "", m.saved and (ns.MarkText(m.saved.mark) .. " ") or "",
+			ClassColor(m.class), shortName, noteIcon))
 		row.ilvl:SetText(m.ilvl > 0 and m.ilvl or "-")
 		row.ilvl:SetWidth(0)
-		row.score:SetText(m.score > 0 and m.score or "-")
+		local scoreText = m.score > 0 and tostring(m.score) or "-"
+		if m.mainScore then
+			scoreText = ("%s |cff%s(%d)|r"):format(scoreText, ScoreHex(m.mainScore), m.mainScore)
+		end
+		row.score:SetText(scoreText)
 		row.run:SetText(RunText(m))
 		row.run:SetWidth(0)
 		local buttons = settings.panelInvite and n == 1 and app.status == "applied"
+		row.logs.fullName = m.name
+		row.logs:Show()
 		row.invite.applicantID, row.decline.applicantID = app.id, app.id
 		row.invite:SetShown(buttons)
 		row.decline:SetShown(buttons)
@@ -473,7 +570,7 @@ local function CreatePanel()
 	-- On UIParent (not the Group Finder) so "My players" can be open on its own; UpdateShown
 	-- hides it with the Group Finder otherwise.
 	panel = CreateFrame("Frame", "PugLogsApplicantPanel", UIParent, "BackdropTemplate")
-	panel:SetSize(350, 54 + MAX_ROWS * ROW_HEIGHT + 30)
+	panel:SetSize(438, 54 + MAX_ROWS * ROW_HEIGHT + 30)
 	panel:SetPoint("TOPLEFT", PVEFrame, "TOPRIGHT", 4, 0)
 	panel:SetFrameStrata("HIGH")
 	panel:SetClampedToScreen(true)

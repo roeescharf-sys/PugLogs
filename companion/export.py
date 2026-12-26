@@ -47,7 +47,10 @@ def build(listing, members, results, result_key, request=None, copy_until=0):
             records.append(f"{who},0,hidden")  # older addons read this as "no logs"
             continue
         if result["status"] == "nodata":
-            records.append(f"{who},0")
+            # "other,<class>": Warcraft Logs only has another character's runs under this name
+            # (older addons read it as "no logs").
+            other = result.get("otherClass")
+            records.append(f"{who},0,other,{_clean(other)}" if other else f"{who},0")
             continue
         run = result.get("featured") or {}
         top = result.get("top")
@@ -79,6 +82,11 @@ def build(listing, members, results, result_key, request=None, copy_until=0):
             fields += [""] * (24 - len(fields))
             fields += [str(over["key"]), _num((over.get("duration") or 0) / 1000), _num(over.get("amount")),
                        _num(over.get("percent"), 1), _clean(over.get("reason", "").replace(", ", " - "))]
+        raid = (result.get("featured") or {}) if run.get("raid") else {}
+        amounts = [raid.get("amount")] + [a.get("bestAmount") for a in also[:2]]
+        if any(a is not None for a in amounts):  # fields 30-32: one-boss raid, DPS/HPS of the best kill
+            fields += [""] * (29 - len(fields))
+            fields += [_num(a) if a is not None else "" for a in amounts]
         records.append(",".join(fields))
     if pending or not_yet or off:
         # Still being looked up; older addons read only the count.

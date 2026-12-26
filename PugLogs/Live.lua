@@ -20,7 +20,9 @@
 -- Pasted results are kept per dungeon (PugLogsDB.liveSaved), so a player who applies again
 -- still shows their run without a new paste.
 --   (stats fields are empty when not loaded; "name-realmslug,0" = no logs in this dungeon,
---    "name-realmslug,0,hidden" = they hid their rankings on Warcraft Logs)
+--    "name-realmslug,0,hidden" = they hid their rankings on Warcraft Logs,
+--    "name-realmslug,0,other,Druid" = Warcraft Logs only has runs of another character (a Druid)
+--    under this name, e.g. after a rename: no logs for this one)
 --   "!pending,N[,copyUntil,who:waiting,who:error,...]" = N applicants still being looked up; the app
 --   copies again as they finish until copyUntil (Unix time); players not looked up yet because of
 --   Warcraft Logs' hourly limit ("waiting") or a failed lookup ("error"). Older addons read only N.
@@ -78,7 +80,8 @@ local function Parse(text)
 		elseif who and who ~= "" then
 			local key = Num(f[2]) or 0
 			local topKey = Num(f[19])
-			local player = key == 0 and not topKey and { none = true, hidden = f[3] == "hidden" } or {
+			local player = key == 0 and not topKey and { none = true, hidden = f[3] == "hidden",
+				other = f[3] == "other" and (f[4] or "") or nil } or {
 				key = key,
 				timed = f[3] == "1",
 				seconds = Num(f[4]),
@@ -94,8 +97,9 @@ local function Parse(text)
 				hps = f[14] == "hps", -- the amount is healing per second (healers)
 				boss = f[14] == "bossdps", -- the amount is damage to bosses per second
 				lookedUpAt = Num(f[15]),
-				also = f[16] and f[16] ~= "" and { hps = f[16] == "hps", boss = f[16] == "bossdps", amount = Num(f[17]), percent = Num(f[18]) } or nil,
-				also2 = f[22] and f[22] ~= "" and { hps = f[22] == "hps", boss = f[22] == "bossdps", amount = Num(f[23]), percent = Num(f[24]) } or nil,
+				also = f[16] and f[16] ~= "" and { hps = f[16] == "hps", boss = f[16] == "bossdps", amount = Num(f[17]), percent = Num(f[18]), raidAmount = Num(f[31]) } or nil,
+				also2 = f[22] and f[22] ~= "" and { hps = f[22] == "hps", boss = f[22] == "bossdps", amount = Num(f[23]), percent = Num(f[24]), raidAmount = Num(f[32]) } or nil,
+				raidAmount = Num(f[30]), -- one-boss raid: DPS or HPS of the best kill (older apps: nil)
 			}
 			if topKey then -- key/seconds/timed become the highest run, log* the best logged one
 				player.noLog = true
@@ -416,8 +420,9 @@ local function AddViewerButton()
 		button:SetPoint("TOPRIGHT", viewer, "TOPRIGHT", -40, -30)
 	end
 	button:SetScript("OnClick", ns.OpenPasteBox)
+	-- Tooltips open above: Raider.IO keeps its profile window right of the Group Finder.
 	button:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("PugLogs")
 		GameTooltip:AddLine("Loads the latest PugLogs results into applicant tooltips. Click, then press Cmd+V.", 1, 1, 1, true)
 		GameTooltip:Show()
@@ -437,7 +442,7 @@ local function AddViewerButton()
 	toggle:SetChecked(ns.LiveEnabled())
 	toggle:SetScript("OnClick", function(self) ns.SetLive(self:GetChecked()) end)
 	toggle:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("PugLogs live lookups")
 		GameTooltip:AddLine("On: your applicants are looked up in the PugLogs app. Off: no screenshots are taken.", 1, 1, 1, true)
 		if PugLogsDB.liveLeaderOnly ~= false then
@@ -459,6 +464,7 @@ local function FormatNumber(n)
 	if n >= 1e3 then return ("%.0fK"):format(n / 1e3) end
 	return tostring(math.floor(n))
 end
+ns.ShortNumber = FormatNumber
 
 local function PercentColor(p)
 	if not p then return "ffffff" end
@@ -492,9 +498,45 @@ local function RunLeftText(key, seconds, timed)
 	return ("+%d  %s %s"):format(key, timeText, timed and "|cff4ec36atimed|r" or "|cffe0624fover|r")
 end
 
+-- Live highest key in your listed dungeon straight from Blizzard's Group Finder API (no
+-- external app or WCL points needed; Blizzard only provides key level, time and timed/over).
+function ns.LiveApplicantDungeonRun(applicantID, memberIdx)
+	if not (applicantID and memberIdx and C_LFGList and C_LFGList.GetApplicantDungeonScoreForListing) then
+		return nil
+	end
+	local active = C_LFGList.GetActiveEntryInfo()
+	local activityID = active and active.activityIDs and Clean(active.activityIDs[1])
+	if not activityID then
+		return nil
+	end
+	local ok, info = pcall(C_LFGList.GetApplicantDungeonScoreForListing, applicantID, memberIdx, activityID)
+	if not (ok and type(info) == "table") then
+		return nil
+	end
+	local level = Clean(info.bestRunLevel)
+	if not level or level <= 0 then
+		return nil
+	end
+	local timed = Clean(info.finishedSuccess) == true
+	local ms = Clean(info.bestRunDurationMs)
+	local seconds = (type(ms) == "number" and ms > 0) and math.floor(ms / 1000) or nil
+	return { key = level, timed = timed, seconds = seconds }
+end
+
+function ns.IsHigherLiveRun(liveRun, entry)
+	if not (liveRun and liveRun.key and entry and not entry.none and not entry.raid and not entry.noLog) then
+		return false
+	end
+	local eKey = entry.key or 0
+	if liveRun.timed then
+		return (not entry.timed) or liveRun.key > eKey
+	end
+	return (not entry.timed) and liveRun.key > eKey
+end
+
 -- The run's key and time with its numbers. A run without a log says so, and the numbers go on a
 -- "best log" line under it.
-local function AddRunLines(tooltip, entry)
+local function AddRunLines(tooltip, entry, liveRun)
 	local over = entry.over -- their highest run, over time: a red line above the run shown
 	if over and over.key then
 		tooltip:AddDoubleLine(RunLeftText(over.key, over.seconds, false), over.amount
@@ -502,7 +544,10 @@ local function AddRunLines(tooltip, entry)
 				math.floor(over.percent or 0)) or "|cff888888no log|r", 1, 1, 1, 1, 1, 1)
 	end
 	local left = RunLeftText(entry.key, entry.seconds, entry.timed)
-	if entry.noLog then
+	if ns.IsHigherLiveRun(liveRun, entry) then
+		tooltip:AddDoubleLine(RunLeftText(liveRun.key, liveRun.seconds, liveRun.timed), "|cff888888live from WoW|r", 1, 1, 1, 1, 1, 1)
+		left = "best log: " .. left
+	elseif entry.noLog then
 		tooltip:AddDoubleLine(left, "|cff888888no log|r", 1, 1, 1, 1, 1, 1)
 		if not entry.logKey then
 			return
@@ -570,33 +615,172 @@ function ns.RememberResults(data)
 	end
 end
 
--- The saved run for a player ("Name-Realm") in the dungeon you're listing now (or the given
--- one). Also used by the applicant panel (Panel.lua) and the filters.
-function ns.LiveEntry(fullName, dungeon)
-	if not ns.LiveEnabled() then
+-- Synced leaderboard data (Data/SyncedLogs.lua) ------------------------------------
+-- Parsed lazily per dungeon so WoW stays fast and never hits Lua 5.1's constant limit.
+local syncedCache = {}
+local syncedSource
+local ROLE_TO_CODE = { TANK = "T", HEALER = "H", DAMAGER = "D" }
+
+local function ParseMetricExtra(token)
+	if not token or token == "" then
 		return nil
 	end
-	if not PugLogsDB.liveSaved and PugLogsDB.liveData then
-		ns.RememberResults(PugLogsDB.liveData) -- results pasted before saving existed
+	local metric, amt, pct = token:match("^([^:]+):([^:]+):([^:]+)$")
+	if not metric then
+		return nil
 	end
-	dungeon = dungeon or ns.GetListingTarget()
-	local bucket = dungeon and PugLogsDB.liveSaved and PugLogsDB.liveSaved[dungeon.wclEncounterID]
-	if not (bucket and fullName) then
+	return {
+		hps = metric == "hps",
+		boss = metric == "bossdps",
+		amount = Num(amt),
+		percent = Num(pct),
+	}
+end
+
+local function ParseSyncedDungeon(encID)
+	local src = ns.SyncedLogs
+	if src ~= syncedSource then
+		syncedCache = {}
+		syncedSource = src
+	end
+	if not (src and src.dungeons and src.dungeons[encID]) then
+		return nil
+	end
+	local bucket = syncedCache[encID]
+	if bucket then
+		return bucket
+	end
+	bucket = {}
+	local raw = src.dungeons[encID]
+	for line in raw:gmatch("[^\r\n]+") do
+		local f = { strsplit("|", line) }
+		local who, roleCode = f[1], f[2]
+		if who and who ~= "" and roleCode then
+			local runTime = Num(f[9])
+			local timed = f[4] == "1"
+			local dateText = runTime and runTime > 0 and date("%d %b %Y", runTime):gsub("^0", "") or nil
+			local reason = (timed and "highest timed" or "highest run") .. (dateText and (" - " .. dateText) or "")
+			local metric = f[10] or "dps"
+			local entry = {
+				key = Num(f[3]) or 0,
+				timed = timed,
+				seconds = Num(f[5]),
+				dps = Num(f[6]),
+				percent = Num(f[7]),
+				runSpec = f[8],
+				hps = metric == "hps",
+				boss = metric == "bossdps",
+				reason = reason,
+				lookedUpAt = src.syncedAt,
+				also = ParseMetricExtra(f[11]),
+				also2 = ParseMetricExtra(f[12]),
+				synced = true,
+			}
+			local roles = bucket[who]
+			if not roles then
+				roles = {}
+				bucket[who] = roles
+			end
+			roles[roleCode] = entry
+		end
+	end
+	syncedCache[encID] = bucket
+	return bucket
+end
+
+local function LowerASCII(s)
+	return s:gsub("[A-Z]", string.lower)
+end
+
+local function SyncedEntry(fullName, dungeon, appliedRole, appliedSpec)
+	if not (dungeon and fullName and ns.HasSyncedLogs()) then
+		return nil
+	end
+	local bucket = ParseSyncedDungeon(dungeon.wclEncounterID)
+	if not bucket then
 		return nil
 	end
 	local name, realm = ns.SplitNameRealm(fullName)
-	local entry = bucket[(name .. "-" .. ns.GetRealmSlug(realm)):lower()]
-	if entry and (entry.lookedUpAt or 0) < time() - KeepSeconds() then
-		return nil -- older than the app's "Keep lookups for"
+	local roles = bucket[LowerASCII(name .. "-" .. ns.GetRealmSlug(realm))]
+	if not roles then
+		return nil
 	end
-	if entry and entry.waiting and entry.retryAt then
-		if time() > entry.retryAt + 120 then
-			return nil -- looked up by now: paste again for the result
+	local wantCode = appliedRole and ROLE_TO_CODE[appliedRole] or nil
+	local picked = wantCode and roles[wantCode] or nil
+	local mismatch = 0
+	if not picked then
+		-- Pick highest timed key (else highest key) among any role they have logged.
+		for _, cand in pairs(roles) do
+			if not picked or (cand.timed and not picked.timed)
+				or (cand.timed == picked.timed and (cand.key or 0) > (picked.key or 0))
+				or (cand.timed == picked.timed and cand.key == picked.key and (cand.percent or 0) > (picked.percent or 0)) then
+				picked = cand
+			end
 		end
-	elseif entry and (entry.waiting or entry.failed) and (entry.lookedUpAt or 0) < time() - 600 then
-		return nil -- "not looked up yet" is only news for a few minutes
+		if picked and wantCode then
+			mismatch = 2
+		end
+	elseif appliedSpec and appliedSpec ~= "" and picked.runSpec and picked.runSpec ~= "" and picked.runSpec ~= appliedSpec then
+		mismatch = 1
 	end
-	return entry
+	if not picked then
+		return nil
+	end
+	-- Return a shallow copy when mismatch is non-zero so we don't mutate the cached entry.
+	if mismatch == 0 then
+		return picked
+	end
+	local copy = {}
+	for k, v in pairs(picked) do
+		copy[k] = v
+	end
+	copy.specMismatch = mismatch
+	return copy
+end
+
+-- The saved or synced run for a player ("Name-Realm") in the dungeon you're listing now (or the
+-- given one). Also used by the applicant panel (Panel.lua) and the filters.
+function ns.LiveEntry(fullName, dungeon, appliedRole, appliedSpec)
+	if not ns.LogsAvailable() then
+		return nil
+	end
+	dungeon = dungeon or ns.GetListingTarget()
+	if not (dungeon and fullName) then
+		return nil
+	end
+	local liveEntry
+	if ns.LiveEnabled() then
+		if not PugLogsDB.liveSaved and PugLogsDB.liveData then
+			ns.RememberResults(PugLogsDB.liveData) -- results pasted before saving existed
+		end
+		local bucket = PugLogsDB.liveSaved and PugLogsDB.liveSaved[dungeon.wclEncounterID]
+		if bucket then
+			local name, realm = ns.SplitNameRealm(fullName)
+			local entry = bucket[(name .. "-" .. ns.GetRealmSlug(realm)):lower()]
+			if entry and (entry.lookedUpAt or 0) >= time() - KeepSeconds() then
+				if entry.waiting and entry.retryAt then
+					if time() <= entry.retryAt + 120 then
+						liveEntry = entry
+					end
+				elseif (entry.waiting or entry.failed) then
+					if (entry.lookedUpAt or 0) >= time() - 600 then
+						liveEntry = entry
+					end
+				else
+					liveEntry = entry
+				end
+			end
+		end
+	end
+	local synced = SyncedEntry(fullName, dungeon, appliedRole, appliedSpec)
+	if liveEntry and synced then
+		-- Prefer live lookup if it is fresher and actually has a run; otherwise synced wins.
+		if not liveEntry.waiting and not liveEntry.failed and (liveEntry.lookedUpAt or 0) >= (synced.lookedUpAt or 0) then
+			return liveEntry
+		end
+		return synced
+	end
+	return liveEntry or synced
 end
 
 -- Why a player has no run yet, when the app couldn't look them up (nil otherwise).
@@ -612,6 +796,12 @@ function ns.UnavailableText(entry)
 	end
 end
 
+-- No logs because Warcraft Logs' page for this name holds another character's runs.
+function ns.OtherCharacterText(entry)
+	return ("No logs for this character. On Warcraft Logs this name belongs to another character%s.")
+		:format(entry.other ~= "" and (" (" .. entry.other .. ")") or "")
+end
+
 -- "DPS", "HPS" or "Boss DPS": which number an entry (or one of its extra numbers) holds.
 function ns.MetricName(t)
 	return t.hps and "HPS" or (t.boss and "Boss DPS" or "DPS")
@@ -620,8 +810,12 @@ end
 -- The damage per second of a player's run, whichever of the numbers it is (nil if only HPS);
 -- damage to bosses only when there's no overall damage.
 function ns.EntryDamage(entry)
-	if not entry or entry.raid then
-		return nil -- raid results are percentiles, not damage
+	if entry and entry.raid then
+		-- A one-boss raid has the damage of the best kill; a whole raid only has percentiles.
+		return not entry.hps and entry.raidAmount or nil
+	end
+	if not entry then
+		return nil
 	end
 	local boss
 	for _, t in ipairs({ { hps = entry.hps, boss = entry.boss, amount = entry.dps }, entry.also or {}, entry.also2 or {} }) do
@@ -655,12 +849,36 @@ function ns.LookUpAgain(fullName, dungeon)
 	end
 end
 
-local function LookedUpText(at)
+local function LookedUpText(at, synced)
 	local days = at and math.floor((time() - at) / DAY)
 	if not days then
 		return nil
 	end
-	return "Looked up " .. (days <= 0 and "today" or days == 1 and "yesterday" or (days .. " days ago"))
+	local verb = synced and "Synced " or "Looked up "
+	return verb .. (days <= 0 and "today" or days == 1 and "yesterday" or (days .. " days ago"))
+end
+
+local function SyncedRangeText()
+	local sl = ns.SyncedLogs
+	if not (sl and sl.minKey) then
+		return nil
+	end
+	if sl.maxKey and sl.maxKey < 28 then
+		return sl.minKey == sl.maxKey and ("+" .. sl.minKey) or ("+" .. sl.minKey .. "-+" .. sl.maxKey)
+	end
+	return sl.minKey > 2 and ("+" .. sl.minKey .. "+") or nil
+end
+ns.SyncedRangeText = SyncedRangeText
+
+local function MissingSyncedText(dungeon)
+	if dungeon and ns.SyncedLogs and ns.SyncedLogs.dungeons and not ns.SyncedLogs.dungeons[dungeon.wclEncounterID] then
+		return "This dungeon isn't in your synced data yet."
+	end
+	local rng = SyncedRangeText()
+	if rng then
+		return ("No logged %s run in synced data (unlogged, hidden, renamed, or outside %s)."):format(rng, rng)
+	end
+	return "No logged runs in synced data (unlogged, hidden, or renamed)."
 end
 
 local function AddApplicantLines(applicantID, memberIdx)
@@ -668,7 +886,8 @@ local function AddApplicantLines(applicantID, memberIdx)
 	if not dungeon then
 		return
 	end
-	local fullName = Clean(C_LFGList.GetApplicantMemberInfo(applicantID, memberIdx))
+	local fullName, _, _, _, _, _, _, _, _, assignedRole = C_LFGList.GetApplicantMemberInfo(applicantID, memberIdx)
+	fullName, assignedRole = Clean(fullName), Clean(assignedRole)
 	if not fullName then
 		return
 	end
@@ -682,61 +901,92 @@ local function AddApplicantLines(applicantID, memberIdx)
 		GameTooltip:Show()
 		return
 	end
-	-- Only results for the dungeon you're listing now (and only with live lookups on).
-	if not ns.LiveEnabled() then
+	-- Only results for the dungeon you're listing now (with live lookups or synced data).
+	if not ns.LogsAvailable() then
 		return
 	end
-	local entry = ns.LiveEntry(fullName)
+	local entry = ns.LiveEntry(fullName, dungeon, assignedRole, AppliedSpecName(applicantID, memberIdx))
+	local liveRun = not dungeon.raid and ns.LiveApplicantDungeonRun(applicantID, memberIdx) or nil
 
 	GameTooltip:AddLine(" ")
 	GameTooltip:AddLine("PugLogs - " .. dungeon.name, 0, 0.8, 1)
 	if not entry then
-		GameTooltip:AddLine("Not loaded yet - paste again from the PugLogs window.", 0.6, 0.6, 0.6)
+		if liveRun then
+			GameTooltip:AddDoubleLine(RunLeftText(liveRun.key, liveRun.seconds, liveRun.timed), "|cff888888no log|r", 1, 1, 1, 1, 1, 1)
+		end
+		local msg
+		if ns.LiveEnabled() and ns.HasSyncedLogs() then
+			local rng = SyncedRangeText()
+			msg = rng and ("No logged %s run in synced data - paste logs to check lower keys."):format(rng)
+				or "Not loaded yet - paste again from the PugLogs window."
+		else
+			msg = ns.LiveEnabled() and "Not loaded yet - paste again from the PugLogs window." or MissingSyncedText(dungeon)
+		end
+		GameTooltip:AddLine(msg, 0.6, 0.6, 0.6, true)
 	elseif ns.UnavailableText(entry) then
 		GameTooltip:AddLine(ns.UnavailableText(entry), 1, 0.7, 0.28, true)
 	elseif entry.hidden then
 		GameTooltip:AddLine("Logs hidden - they hid their rankings on Warcraft Logs.", 1, 0.7, 0.28, true)
+	elseif entry.other then
+		GameTooltip:AddLine(ns.OtherCharacterText(entry), 0.6, 0.6, 0.6, true)
 	elseif entry.none then
 		GameTooltip:AddLine(entry.raid and "No kills at this difficulty yet." or "No logs in this dungeon this season.", 0.6, 0.6, 0.6)
 	elseif entry.raid then
 		-- Raid: bosses killed at this difficulty, and their average percentile (best and median).
-		local function Line(left, best, median, t)
-			GameTooltip:AddDoubleLine(left, ("|cff%s%s %d|r (median %d)"):format(PercentColor(best), ns.MetricName(t),
-				math.floor(best or 0), math.floor(median or 0)), 1, 1, 1, 1, 1, 1)
+		-- A one-boss raid also has the DPS or HPS of the best kill: "412K DPS  95 parse", plus the
+		-- median parse when they have more kills than one.
+		local function Line(left, best, median, t, amount)
+			local text
+			if amount then
+				text = ("|cffffffff%s %s|r  |cff%s%d|r parse"):format(ns.ShortNumber(amount), ns.MetricName(t),
+					PercentColor(best), math.floor(best or 0))
+				if median and math.floor(median) ~= math.floor(best or 0) then
+					text = text .. (" |cff999999(median %d)|r"):format(math.floor(median))
+				end
+			else
+				text = ("|cff%s%s %d|r (median %d)"):format(PercentColor(best), ns.MetricName(t),
+					math.floor(best or 0), math.floor(median or 0))
+			end
+			GameTooltip:AddDoubleLine(left, text, 1, 1, 1, 1, 1, 1)
 		end
-		Line(("%d/%d bosses killed"):format(entry.key or 0, entry.seconds or 0), entry.percent, entry.dps, entry)
+		local first = entry.raidAmount and (entry.reason ~= "" and entry.reason or "Best kill")
+			or ("%d/%d bosses killed"):format(entry.key or 0, entry.seconds or 0)
+		Line(first, entry.percent, entry.dps, entry, entry.raidAmount)
 		for _, also in ipairs({ entry.also or false, entry.also2 or false }) do
 			if also and also.percent then
-				Line(" ", also.percent, also.amount, also)
+				Line(" ", also.percent, also.amount, also, also.raidAmount)
 			end
 		end
 		if entry.runSpec and entry.runSpec ~= "" then
 			GameTooltip:AddLine("mostly as " .. entry.runSpec, 0.6, 0.6, 0.6)
 		end
 	else
-		AddRunLines(GameTooltip, entry)
+		AddRunLines(GameTooltip, entry, liveRun)
 		AddSpecLine(entry, applicantID, memberIdx)
 		if entry.reason and entry.reason ~= "" then
 			GameTooltip:AddLine(entry.reason, 0.6, 0.6, 0.6)
 		end
 	end
-	if entry and not ns.UnavailableText(entry) and LookedUpText(entry.lookedUpAt) then
-		GameTooltip:AddLine(LookedUpText(entry.lookedUpAt), 0.5, 0.5, 0.5)
+	if entry and not ns.UnavailableText(entry) and LookedUpText(entry.lookedUpAt, entry.synced) then
+		GameTooltip:AddLine(LookedUpText(entry.lookedUpAt, entry.synced), 0.5, 0.5, 0.5)
 	end
 	GameTooltip:Show()
 end
 
--- Players in your group: their run in the mouse-over window (from the same pasted results).
+-- Players in your group (and yourself): their run in the mouse-over window (from pasted or synced results).
 -- Only lines are added; nothing of Blizzard's is changed. Names WoW keeps secret (e.g. in
 -- combat) are skipped.
 local function AddUnitLines(tooltip)
-	if tooltip ~= GameTooltip or not ns.GroupLookupsActive() then
+	if tooltip ~= GameTooltip or not ns.LogsAvailable() then
 		return
 	end
 	local _, unit = tooltip:GetUnit()
 	unit = Clean(unit)
-	if not unit or not Clean(UnitIsPlayer(unit)) or Clean(UnitIsUnit(unit, "player"))
-		or not Clean(UnitInParty(unit)) then
+	if not unit or not Clean(UnitIsPlayer(unit)) then
+		return
+	end
+	local isSelf = Clean(UnitIsUnit(unit, "player"))
+	if not isSelf and not (ns.GroupTooltipsActive() and Clean(UnitInParty(unit))) then
 		return
 	end
 	local name, realm = UnitName(unit)
@@ -745,15 +995,34 @@ local function AddUnitLines(tooltip)
 	if not (name and dungeon) then
 		return
 	end
-	local entry = ns.LiveEntry((realm and realm ~= "") and (name .. "-" .. realm) or name, dungeon)
+	local role = Clean(UnitGroupRolesAssigned(unit))
+	local specName
+	if isSelf and C_SpecializationInfo and C_SpecializationInfo.GetSpecialization and C_SpecializationInfo.GetSpecializationInfo then
+		local specIdx = C_SpecializationInfo.GetSpecialization()
+		if specIdx then
+			local _, sName, _, _, sRole = C_SpecializationInfo.GetSpecializationInfo(specIdx)
+			specName = Clean(sName)
+			if not role or role == "NONE" then
+				role = Clean(sRole)
+			end
+		end
+	end
+	if role == "NONE" then
+		role = nil
+	end
+	local entry = ns.LiveEntry((realm and realm ~= "") and (name .. "-" .. realm) or name, dungeon, role, specName)
 	tooltip:AddLine(" ")
 	tooltip:AddLine("PugLogs - " .. dungeon.name, 0, 0.8, 1)
 	if not entry then
-		tooltip:AddLine("Not loaded yet - Paste logs (or /pl paste) after the PugLogs app looked them up.", 0.6, 0.6, 0.6, true)
+		tooltip:AddLine(ns.LiveEnabled()
+			and "Not loaded yet - Paste logs (or /pl paste) after the PugLogs app looked them up."
+			or MissingSyncedText(dungeon), 0.6, 0.6, 0.6, true)
 	elseif ns.UnavailableText(entry) then
 		tooltip:AddLine(ns.UnavailableText(entry), 1, 0.7, 0.28, true)
 	elseif entry.hidden then
 		tooltip:AddLine("Logs hidden - they hid their rankings on Warcraft Logs.", 1, 0.7, 0.28, true)
+	elseif entry.other then
+		tooltip:AddLine(ns.OtherCharacterText(entry), 0.6, 0.6, 0.6, true)
 	elseif entry.none then
 		tooltip:AddLine("No logs in this dungeon this season.", 0.6, 0.6, 0.6)
 	else
@@ -762,8 +1031,8 @@ local function AddUnitLines(tooltip)
 			tooltip:AddLine("as " .. entry.runSpec .. (entry.reason and entry.reason ~= "" and (" - " .. entry.reason) or ""), 0.6, 0.6, 0.6)
 		end
 	end
-	if entry and not ns.UnavailableText(entry) and LookedUpText(entry.lookedUpAt) then
-		tooltip:AddLine(LookedUpText(entry.lookedUpAt), 0.5, 0.5, 0.5)
+	if entry and not ns.UnavailableText(entry) and LookedUpText(entry.lookedUpAt, entry.synced) then
+		tooltip:AddLine(LookedUpText(entry.lookedUpAt, entry.synced), 0.5, 0.5, 0.5)
 	end
 end
 

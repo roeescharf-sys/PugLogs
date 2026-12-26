@@ -199,6 +199,15 @@
   #sendPanel label { display: grid; gap: 6px; color: var(--secondary); font-weight: 500; }
   #sendPanel textarea { padding: 8px 10px; resize: vertical; }
 
+  #syncPanel { padding: 16px 20px; display: grid; gap: 12px; }
+  #syncPanel .row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  #syncPanel .syncGrid { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+  #syncPanel .dungItem { display: inline-flex; align-items: center; gap: 6px; }
+  #syncPanel .dungSync { min-height: 22px; padding: 0 8px; font-size: 0.75rem; }
+  #syncPanel .syncBar { height: 6px; border-radius: 999px; background: var(--fill-quiet-press); overflow: hidden; }
+  #syncPanel .syncBar > div { height: 100%; background: var(--apple-blue); border-radius: inherit; transition: width .3s ease; width: 0%; }
+  #syncPanel .syncStatus { font-variant-numeric: tabular-nums; }
+
   @media (max-width: 520px) {
     header, main { padding-inline: 16px; }
     #rate { margin-inline-start: 0; flex-basis: 100%; }
@@ -230,6 +239,7 @@
     <label class="toggle" title="Order of the applicant list"><span class="meta">Sort</span> <select id="sortBy" class="select">
       <option value="applied">Applied order</option><option value="role">Role</option>
       <option value="rating">M+ rating</option><option value="log">Log</option></select></label>
+    <button class="btn" id="syncBtn" type="button" aria-controls="syncPanel" title="Pull leaderboards into WoW so PugLogs works with no app, no barcodes and no pasting">Sync to WoW</button>
     <button class="btn" id="filtersBtn" type="button" aria-controls="filters" title="Hide applicants in this window (they aren't looked up)">Filters</button>
     <button class="btn" id="settingsBtn" type="button" aria-controls="settings">Settings</button>
     <label class="toggle" id="onTopLabel" hidden title="Keep the PugLogs window above WoW (play WoW in windowed mode)"><input type="checkbox" id="onTop"> Keep on top</label>
@@ -248,6 +258,72 @@
     <label class="toggle" title="Errors in the app and in the PugLogs addon are sent to the developer as soon as they happen (just the error, no log)"><input type="checkbox" id="autoReport"> Send errors automatically from now on</label>
     <span id="errorBarStatus" class="meta" role="status"></span>
   </div>
+  <section id="syncPanel" class="group" hidden>
+    <div>
+      <h3 class="section-title">Sync to WoW (addon-only mode)</h3>
+      <span class="meta">Pull Warcraft Logs leaderboards directly into the PugLogs addon using your own API key. Once synced, turn off live lookups in WoW (/pl opt) and close this app — no barcodes, no screenshots and no pasting.</span>
+    </div>
+    <div class="row">
+      <label class="toggle"><span class="meta">Region</span>
+        <select id="sRegion" class="select">
+          <option value="EU">EU</option><option value="US">US</option>
+          <option value="KR">KR</option><option value="TW">TW</option>
+        </select></label>
+      <label class="toggle"><span class="meta">Keys</span>
+        <select id="sMinKey" class="select" aria-label="Minimum key level"></select>
+        <span class="meta">to</span>
+        <select id="sMaxKey" class="select" aria-label="Maximum key level"></select></label>
+      <label class="toggle"><span class="meta">Auto-sync</span>
+        <select id="sAuto" class="select" title="Automatically run sync on a schedule and resume unfinished multi-hour scans">
+          <option value="0">Off (manual)</option>
+          <option value="1">Every hour</option>
+          <option value="6">Every 6 hours</option>
+          <option value="12">Every 12 hours</option>
+          <option value="24">Once a day</option>
+        </select></label>
+      <span class="meta" id="sEstimate"></span>
+    </div>
+    <div class="row">
+      <span class="meta rowLabel">Dungeons</span>
+      <button class="btn" id="sDungAll" type="button">All</button>
+      <button class="btn" id="sDungMissing" type="button" title="Select only dungeons that are missing or partial in your synced file">Missing only</button>
+      <button class="btn" id="sDungNone" type="button">None</button>
+    </div>
+    <div class="syncGrid" id="sDungeons"></div>
+    <div class="row">
+      <span class="meta rowLabel">DPS for</span>
+      <label class="toggle"><input type="checkbox" data-smetric="dps" data-srole="TANK"> Tanks</label>
+      <label class="toggle"><input type="checkbox" data-smetric="dps" data-srole="HEALER"> Healers</label>
+      <label class="toggle"><input type="checkbox" data-smetric="dps" data-srole="DAMAGER"> DPS</label>
+    </div>
+    <div class="row">
+      <span class="meta rowLabel">HPS for</span>
+      <label class="toggle"><input type="checkbox" data-smetric="hps" data-srole="TANK"> Tanks</label>
+      <label class="toggle"><input type="checkbox" data-smetric="hps" data-srole="HEALER"> Healers</label>
+      <label class="toggle"><input type="checkbox" data-smetric="hps" data-srole="DAMAGER"> DPS</label>
+    </div>
+    <div class="row">
+      <span class="meta rowLabel">Boss DPS for</span>
+      <label class="toggle"><input type="checkbox" data-smetric="bossdps" data-srole="TANK"> Tanks</label>
+      <label class="toggle"><input type="checkbox" data-smetric="bossdps" data-srole="HEALER"> Healers</label>
+      <label class="toggle"><input type="checkbox" data-smetric="bossdps" data-srole="DAMAGER"> DPS</label>
+    </div>
+    <div class="row">
+      <span class="meta rowLabel">Classes &amp; specs</span>
+      <button class="btn" id="sSpecAll" type="button">All</button>
+      <button class="btn" id="sSpecNone" type="button">None</button>
+      <button class="btn" id="sSpecTanks" type="button">Tanks</button>
+      <button class="btn" id="sSpecHealers" type="button">Healers</button>
+      <button class="btn" id="sSpecDps" type="button">DPS</button>
+    </div>
+    <div class="classes" id="sSpecs"></div>
+    <div class="row">
+      <button class="btn btn-prominent" id="sStartBtn" type="button">Sync Now</button>
+      <button class="btn btn-destructive" id="sStopBtn" type="button" hidden>Stop</button>
+      <span class="meta syncStatus" id="sStatus" role="status"></span>
+    </div>
+    <div class="syncBar" id="sBarWrap" hidden><div id="sBar"></div></div>
+  </section>
   <section id="settings" class="group" hidden>
     <div>
       <h3 class="section-title">Settings</h3>
@@ -842,8 +918,218 @@ document.getElementById("sendConfirm").addEventListener("click", async () => {
   } catch { status.textContent = "Could not send the report."; }
   button.disabled = false;
 });
+let syncMeta = null;
+function buildSyncUI(snap) {
+  syncMeta = snap;
+  const minSel = document.getElementById("sMinKey");
+  if (!minSel.options.length) {
+    for (let k = 25; k >= 10; k--) {
+      const o = document.createElement("option");
+      o.value = String(k); o.textContent = `+${k}`;
+      minSel.appendChild(o);
+    }
+  }
+  const maxSel = document.getElementById("sMaxKey");
+  if (!maxSel.options.length) {
+    const anyOpt = document.createElement("option");
+    anyOpt.value = "28"; anyOpt.textContent = "Any";
+    maxSel.appendChild(anyOpt);
+    for (let k = 25; k >= 10; k--) {
+      const o = document.createElement("option");
+      o.value = String(k); o.textContent = `+${k}`;
+      maxSel.appendChild(o);
+    }
+  }
+  const dWrap = document.getElementById("sDungeons");
+  if (!dWrap.children.length) {
+    dWrap.innerHTML = snap.dungeons.map(d =>
+      `<span class="dungItem"><label class="toggle"><input type="checkbox" data-sdung="${d.id}"> ${esc(d.name)} <span class="meta" data-scov="${d.id}"></span></label>` +
+      `<button class="btn dungSync" type="button" data-sync1="${d.id}" title="Sync only ${esc(d.name)} and merge it into WoW">Sync</button></span>`
+    ).join("");
+    for (const b of dWrap.querySelectorAll("[data-sdung]")) b.addEventListener("change", saveSyncConfig);
+    for (const b of dWrap.querySelectorAll("[data-sync1]")) b.addEventListener("click", async () => {
+      const snap2 = await (await fetch("/api/sync/dungeon", { method: "POST", body: JSON.stringify({ dungeonId: Number(b.dataset.sync1) }) })).json();
+      syncMeta = snap2;
+      applySyncSnap(snap2);
+    });
+  }
+  const sWrap = document.getElementById("sSpecs");
+  if (!sWrap.children.length) {
+    const byClass = new Map();
+    for (const s of snap.specs) {
+      if (!byClass.has(s.classFile)) byClass.set(s.classFile, { name: s.className, color: CLASS_COLORS[s.classFile], specs: [] });
+      byClass.get(s.classFile).specs.push(s);
+    }
+    sWrap.innerHTML = [...byClass.entries()].map(([cls, info]) =>
+      `<div class="cls"><label class="toggle clsHead"><input type="checkbox" data-sclass="${cls}"><span class="cdot" style="--c:${info.color}"></span>${esc(info.name)}</label>` +
+      info.specs.map(s => `<label class="toggle spec"><input type="checkbox" data-sspec="${esc(s.key)}" data-scls="${cls}" data-specrole="${s.role}"> ${esc(s.spec)}</label>`).join("") +
+      `</div>`
+    ).join("");
+    for (const b of sWrap.querySelectorAll("[data-sclass]")) b.addEventListener("change", () => {
+      for (const sb of sWrap.querySelectorAll(`[data-scls="${b.dataset.sclass}"]`)) sb.checked = b.checked;
+      saveSyncConfig();
+    });
+    for (const b of sWrap.querySelectorAll("[data-sspec]")) b.addEventListener("change", () => {
+      syncClassBoxes();
+      saveSyncConfig();
+    });
+  }
+  applySyncSnap(snap);
+}
+
+function syncClassBoxes() {
+  for (const cb of document.querySelectorAll("[data-sclass]")) {
+    const kids = [...document.querySelectorAll(`[data-scls="${cb.dataset.sclass}"]`)];
+    cb.checked = kids.length > 0 && kids.every(k => k.checked);
+    cb.indeterminate = !cb.checked && kids.some(k => k.checked);
+  }
+}
+
+function readSyncConfig() {
+  const dungeons = [...document.querySelectorAll("[data-sdung]:checked")].map(b => Number(b.dataset.sdung));
+  const specs = [...document.querySelectorAll("[data-sspec]:checked")].map(b => b.dataset.sspec);
+  const metrics = { TANK: [], HEALER: [], DAMAGER: [] };
+  for (const b of document.querySelectorAll("[data-smetric]:checked")) metrics[b.dataset.srole].push(b.dataset.smetric);
+  const minKey = Number(document.getElementById("sMinKey").value);
+  const rawMax = Number(document.getElementById("sMaxKey").value);
+  const maxKey = rawMax < minKey ? minKey : rawMax;
+  return {
+    region: document.getElementById("sRegion").value,
+    minKey, maxKey,
+    autoEveryHours: Number(document.getElementById("sAuto").value),
+    dungeons, specs, metrics,
+  };
+}
+
+function applySyncSnap(snap) {
+  const cfg = snap.config;
+  const st = snap.status;
+  const busy = st.state === "running" || st.state === "waiting";
+  if (!document.activeElement || !document.getElementById("syncPanel").contains(document.activeElement)) {
+    document.getElementById("sRegion").value = cfg.region;
+    document.getElementById("sMinKey").value = String(cfg.minKey);
+    document.getElementById("sMaxKey").value = String(cfg.maxKey || 28);
+    document.getElementById("sAuto").value = String(cfg.autoEveryHours || 0);
+    const dSet = new Set(cfg.dungeons);
+    for (const b of document.querySelectorAll("[data-sdung]")) b.checked = dSet.has(Number(b.dataset.sdung));
+    const sSet = new Set(cfg.specs);
+    for (const b of document.querySelectorAll("[data-sspec]")) b.checked = sSet.has(b.dataset.sspec);
+    syncClassBoxes();
+    for (const b of document.querySelectorAll("[data-smetric]")) {
+      b.checked = (cfg.metrics[b.dataset.srole] || []).includes(b.dataset.smetric);
+    }
+  }
+  const cov = snap.coverage || {};
+  for (const el of document.querySelectorAll("[data-scov]")) {
+    const info = cov[el.dataset.scov] || { runs: 0, specs: 0 };
+    el.textContent = info.runs === 0 ? "(missing)" : info.specs < 10 ? `(${info.runs.toLocaleString()} · partial)` : `(${info.runs.toLocaleString()})`;
+  }
+  const est = snap.estimate || {};
+  const estPrefix = est.measured ? "Measured ~" : "Est. ~";
+  const estText = est.estimatedPoints
+    ? `${estPrefix}${est.estimatedPoints.toLocaleString()} points` + (est.estimatedHours != null
+      ? (est.fitsInOneHour ? " (fits in 1 hour)" : ` (~${est.estimatedHours} hr on your key, auto-pauses)`) : "")
+    : "Pick at least one dungeon, spec and metric";
+  document.getElementById("sEstimate").textContent = estText;
+  document.getElementById("sStartBtn").disabled = busy;
+  for (const b of document.querySelectorAll("[data-sync1]")) b.disabled = busy;
+  document.getElementById("sStartBtn").textContent = st.hasCheckpoint && !busy ? "Resume Sync" : "Sync Now";
+  document.getElementById("sStopBtn").hidden = !busy;
+  const barWrap = document.getElementById("sBarWrap");
+  barWrap.hidden = !busy || !st.total;
+  if (st.total) document.getElementById("sBar").style.width = `${Math.min(100, Math.round(100 * st.completed / st.total))}%`;
+  const lo = st.lastMinKey || cfg.minKey;
+  const hi = st.lastMaxKey || cfg.maxKey || 28;
+  const rng = hi < 28 ? (lo === hi ? `+${lo}` : `+${lo}-+${hi}`) : `+${lo}+`;
+  const ptsText = st.lastPointsUsed ? `, ${Math.round(st.lastPointsUsed).toLocaleString()} pts` : "";
+  const partText = st.lastComplete === false ? " (partial — click Resume Sync)" : "";
+  const lastText = st.lastSyncedAt
+    ? `Last synced ${lookedUp(st.lastSyncedAt)} (${(st.players || 0).toLocaleString()} players, keys ${rng}${ptsText})${partText}`
+    : "Not synced yet";
+  const nextAuto = st.nextAutoAt && !busy
+    ? ` · Next auto-sync at ${new Date(st.nextAutoAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+    : "";
+  document.getElementById("sStatus").textContent = (st.message || lastText) + nextAuto;
+}
+
+async function refreshSync() {
+  const panel = document.getElementById("syncPanel");
+  if (panel.hidden && (!syncMeta || syncMeta.status.state === "idle")) return;
+  try {
+    const snap = await (await fetch("/api/sync")).json();
+    syncMeta = snap;
+    if (!document.getElementById("sDungeons").children.length) buildSyncUI(snap); else applySyncSnap(snap);
+  } catch {}
+}
+
+async function saveSyncConfig() {
+  try {
+    const snap = await (await fetch("/api/sync/config", { method: "POST", body: JSON.stringify(readSyncConfig()) })).json();
+    syncMeta = snap;
+    applySyncSnap(snap);
+  } catch {}
+}
+
+document.getElementById("syncBtn").addEventListener("click", async () => {
+  const panel = document.getElementById("syncPanel");
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) {
+    const snap = await (await fetch("/api/sync")).json();
+    buildSyncUI(snap);
+  }
+});
+document.getElementById("sRegion").addEventListener("change", saveSyncConfig);
+document.getElementById("sMinKey").addEventListener("change", () => {
+  const minSel = document.getElementById("sMinKey"), maxSel = document.getElementById("sMaxKey");
+  if (Number(maxSel.value) < Number(minSel.value)) maxSel.value = minSel.value;
+  saveSyncConfig();
+});
+document.getElementById("sMaxKey").addEventListener("change", () => {
+  const minSel = document.getElementById("sMinKey"), maxSel = document.getElementById("sMaxKey");
+  if (Number(maxSel.value) < Number(minSel.value)) minSel.value = maxSel.value;
+  saveSyncConfig();
+});
+document.getElementById("sAuto").addEventListener("change", saveSyncConfig);
+for (const b of document.querySelectorAll("[data-smetric]")) b.addEventListener("change", saveSyncConfig);
+document.getElementById("sDungAll").addEventListener("click", () => {
+  for (const b of document.querySelectorAll("[data-sdung]")) b.checked = true;
+  saveSyncConfig();
+});
+document.getElementById("sDungMissing").addEventListener("click", () => {
+  const cov = (syncMeta && syncMeta.coverage) || {};
+  for (const b of document.querySelectorAll("[data-sdung]")) {
+    const info = cov[b.dataset.sdung] || { runs: 0, specs: 0 };
+    b.checked = info.runs === 0 || info.specs < 10;
+  }
+  saveSyncConfig();
+});
+document.getElementById("sDungNone").addEventListener("click", () => {
+  for (const b of document.querySelectorAll("[data-sdung]")) b.checked = false;
+  saveSyncConfig();
+});
+const setSyncSpecs = fn => {
+  for (const b of document.querySelectorAll("[data-sspec]")) b.checked = fn(b);
+  syncClassBoxes();
+  saveSyncConfig();
+};
+document.getElementById("sSpecAll").addEventListener("click", () => setSyncSpecs(() => true));
+document.getElementById("sSpecNone").addEventListener("click", () => setSyncSpecs(() => false));
+document.getElementById("sSpecTanks").addEventListener("click", () => setSyncSpecs(b => b.dataset.specrole === "TANK"));
+document.getElementById("sSpecHealers").addEventListener("click", () => setSyncSpecs(b => b.dataset.specrole === "HEALER"));
+document.getElementById("sSpecDps").addEventListener("click", () => setSyncSpecs(b => b.dataset.specrole === "DAMAGER"));
+document.getElementById("sStartBtn").addEventListener("click", async () => {
+  const snap = await (await fetch("/api/sync/start", { method: "POST", body: JSON.stringify(readSyncConfig()) })).json();
+  syncMeta = snap;
+  applySyncSnap(snap);
+});
+document.getElementById("sStopBtn").addEventListener("click", async () => {
+  const snap = await (await fetch("/api/sync/stop", { method: "POST", body: "{}" })).json();
+  syncMeta = snap;
+  applySyncSnap(snap);
+});
+
 refresh();
-setInterval(refresh, 1500);
+setInterval(() => { refresh(); refreshSync(); }, 1500);
 </script>
 </body>
 </html>

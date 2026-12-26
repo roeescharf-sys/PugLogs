@@ -5,7 +5,9 @@ Run with ./run.sh or run.bat (they set up everything on first run), or as the pa
 PugLogs app. On first start it installs the addon and shows a setup page for the API key.
 """
 import addonerrors
+import atexit
 import collections
+import http.client
 import itertools
 import json
 import os
@@ -22,6 +24,7 @@ import installer
 import lookup
 import payload
 import report
+import sync
 import updates
 import wcl
 import window
@@ -140,7 +143,7 @@ class State:
                 "updatedAt": self.updated_at,
                 "applications": [{"id": k, "members": v} for k, v in applications.items()],
                 "rate": dict(_lookup.estimated_rate(), playersLeft=_lookup.players_left(
-                    bool(lookup.raid_target((self.listing or {}).get("encounterId") or 0)))) if _lookup else self.rate,
+                    lookup.zone_raid((self.listing or {}).get("encounterId") or 0))) if _lookup else self.rate,
                 "filters": self.filters,
                 "specs": [{"class": c, "name": payload.CLASS_NAMES[c], "specs": names}
                           for c, names in payload.SPECS.items()],
@@ -176,7 +179,7 @@ def profile_url(listing, member):
     region, enc = listing.get("region", "eu"), listing.get("encounterId")
     raid = lookup.raid_target(enc or 0)
     if raid:
-        return lookup.character_url(region, member.realm_slug, member.name) + f"?zone={raid[0]}&difficulty={raid[1]}"
+        return lookup.character_url(region, member.realm_slug, member.name) + lookup.raid_query(enc)
     return lookup.character_url(region, member.realm_slug, member.name, SEASON_ZONE_ID, enc)
 
 
@@ -266,7 +269,8 @@ def on_page(page):
             if not lookup.metrics_for(m):  # nothing ticked for their role in Settings
                 state.results[rkey] = {"status": "off"}
                 continue
-            state.results[rkey] = {"status": "pending"}
+            if (state.results.get(rkey) or {}).pop("refill", None) is None:
+                state.results[rkey] = {"status": "pending"}  # (a refill keeps showing their run meanwhile)
         queue_job(1, ("lookup", rkey, m, page.region, page.encounter_id, page.key_level))
     if "R" in page.flags:
         # The paste box was opened with the current applicant list: give anyone who just
@@ -284,7 +288,7 @@ RETRY_FAILED_AFTER = 60  # seconds before a failed lookup is tried again
 def needs_lookup(result):
     """Players we haven't looked up yet - and anyone whose lookup failed (e.g. while Warcraft
     Logs was down) over a minute ago, so they get a fresh try instead of keeping the error."""
-    if result is None:
+    if result is None or result.get("refill"):  # refill: numbers left out at the hourly limit (retry_waiting)
         return True
     if result.get("lookedUpAt") and time.time() - result["lookedUpAt"] > lookup.PLAYER_TTL:
         return True  # older than "Keep lookups for": fetch again
@@ -445,6 +449,8 @@ def do_lookup(lk, rkey, member, region, encounter_id, key_level):
             result = {"status": "nodata"}
         elif found.get("hidden"):
             result = {"status": "hidden"}
+        elif "otherClass" in found:  # Warcraft Logs has another character's runs under this name
+            result = {"status": "nodata", "otherClass": found["otherClass"] or "another class"}
         else:
             result = {"status": "done", "playerName": member.name, **found}
             if found.get("partial"):  # shown now; the numbers left out are fetched after the reset
@@ -547,8 +553,15 @@ def retry_waiting():
                        for m in state.members}
             for k, _ in due:
                 del state.waiting[k]
-                if k in current and (state.results.get(k) or {}).get("status") != "done":
+                status = (state.results.get(k) or {}).get("status")
+                if k in current and status != "done":
                     state.results[k] = {"status": "pending"}
+                elif k not in current and status == "waiting":
+                    # They left the list before the reset. Forget the "waiting", or they'd keep it
+                    # (and never be looked up) when they apply again.
+                    del state.results[k]
+                elif k not in current and status == "done":
+                    state.results[k]["refill"] = True  # numbers still missing: fetched if they come back
         for k, job in due:
             if k in current:  # skip applicants who are gone
                 queue_job(1, job)
@@ -569,9 +582,33 @@ def worker(lk):
             copy_for_wow()
         try:
             state.rate = lk.refresh_rate()
-            lk.cache.save()
         except Exception as e:
-            state.log(f"Could not save cache: {e}")
+            state.log(f"Could not check the hourly API limit: {e}")
+
+
+SAVE_CHECK_EVERY = 5  # seconds between checks for new lookups to write to disk
+
+
+def keep_saving(lk):
+    """Writes new lookups to disk beside the lookups: as soon as none are waiting, or every minute
+    while they keep coming. (With thousands of players saved, writing takes a second or two;
+    done after every lookup, it held up each player behind it in the queue.)"""
+    while True:
+        time.sleep(SAVE_CHECK_EVERY)
+        try:
+            lk.cache.save(idle=work.empty())
+        except Exception as e:
+            state.log(f"Could not save lookups: {e}")
+
+
+def save_lookups():
+    """Writes lookups that aren't on disk yet, when PugLogs closes: from the window's closing
+    event (on a Mac, Quit skips atexit) and from atexit. The second time, nothing is left to write."""
+    if _lookup:
+        try:
+            _lookup.cache.save()
+        except Exception as e:
+            print(f"Could not save lookups: {e}", flush=True)
 
 
 def last_error_for_window():
@@ -676,6 +713,23 @@ class Handler(BaseHTTPRequestHandler):
                 if state.auto_copy:
                     copy_for_wow(force=True)
                 reply = {"autoCopy": state.auto_copy}
+            elif self.path == "/api/show":
+                # PugLogs was started again (show_running_copy): this window comes forward instead.
+                reply = {"shown": window.bring_to_front()}
+            elif self.path == "/api/sync/config":
+                _syncer.set_config(body)
+                reply = sync_snapshot()
+            elif self.path == "/api/sync/start":
+                cfg = body if isinstance(body, dict) and body else None
+                started = _syncer.start(cfg)
+                reply = {"started": started, **sync_snapshot()}
+            elif self.path == "/api/sync/dungeon":
+                did = int(body["dungeonId"])
+                started = _syncer.start(only_dungeons=[did])
+                reply = {"started": started, **sync_snapshot()}
+            elif self.path == "/api/sync/stop":
+                _syncer.stop()
+                reply = sync_snapshot()
             else:
                 self.send_error(404)
                 return
@@ -690,6 +744,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/state":
             body = json.dumps(state.snapshot()).encode()
+            ctype = "application/json"
+        elif self.path == "/api/sync":
+            body = json.dumps(sync_snapshot()).encode()
             ctype = "application/json"
         elif self.path in ("/", "/index.html"):
             with open(os.path.join(WEB_DIR, "index.html"), "rb") as f:
@@ -712,6 +769,17 @@ _services_started = False
 _screenshots = None
 _inbox = None
 _lookup = None
+_syncer = sync.Syncer(lambda: wcl.Client(), find_wow_dir, log=state.log)
+
+
+def sync_snapshot():
+    snap = _syncer.snapshot()
+    rate = snap["status"].get("rate") or (_lookup.estimated_rate() if _lookup else state.rate) or {}
+    db_limit = rate.get("databaseLimitPerHour")
+    if db_limit:
+        snap["estimate"] = sync.estimate_cost(snap["config"], db_limit)
+        snap["dbLimitPerHour"] = db_limit
+    return snap
 
 
 def start_services():
@@ -726,10 +794,26 @@ def start_services():
     with state.lock:
         state.setup_needed = False
     threading.Thread(target=worker, args=(lk,), daemon=True).start()
+    threading.Thread(target=keep_saving, args=(lk,), daemon=True).start()
+    atexit.register(save_lookups)
     threading.Thread(target=retry_waiting, daemon=True).start()
+    _syncer.start_scheduler()
     _inbox = inbox.Inbox(_screenshots, on_page, state.log)
+    _inbox.set_own(_own_shots)
     _inbox.start()
     state.log(f"Watching {_screenshots}")
+
+
+_own_shots = []
+
+
+def on_addon_shots(times):
+    """The times of the screenshots the addon took itself (read from its saved file at /reload
+    and logout): any of them still in the folder with no code in it is deleted."""
+    global _own_shots
+    _own_shots = times
+    if _inbox:
+        _inbox.set_own(times)
 
 
 def on_update_available(version, url, installer_url=None):
@@ -810,7 +894,7 @@ def use_wow_dir(wow_dir):
     global _watching_errors
     if not _watching_errors:
         _watching_errors = True
-        addonerrors.watch(wow_dir, log=state.log)
+        addonerrors.watch(wow_dir, log=state.log, on_shots=on_addon_shots)
     try:
         start_services()
     except wcl.MissingCredentials:
@@ -862,10 +946,28 @@ def choose_wow_dir(typed_path=None):
     return {"ok": True, "path": retail}
 
 
+def show_running_copy():
+    """True if the program on PugLogs' port is PugLogs and it showed its window. Then this start
+    is a second one, such as a click on the Dock icon while PugLogs runs from Terminal."""
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+        try:
+            connection.request("POST", "/api/show", body=b"{}", headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            return response.status == 200 and json.loads(response.read()).get("shown") is True
+        finally:
+            connection.close()
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return False
+
+
 def main():
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:
+        if show_running_copy():
+            print("PugLogs is already running: its window is in front now.", flush=True)
+            return
         sys.exit("PugLogs is already running - look for its window.\n\n"
                  f"(If it isn't, another program is using port {PORT}; "
                  "set PUGLOGS_PORT to another number.)")
@@ -880,7 +982,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     updates.start(on_update_available)
     print("PugLogs is running. Close its window to stop it.", flush=True)
-    if not HEADLESS and window.show(url, log=state.log):
+    if not HEADLESS and window.show(url, log=state.log, on_close=save_lookups):
         return  # the window was closed: quit
     if not HEADLESS:
         state.log("PugLogs is running in your web browser. To stop it, close this program "

@@ -3,7 +3,9 @@ src = open(sys.argv[1], encoding="utf-8").read()
 rows = re.findall(r'^\[(\d+)\]="([^"]+)"', src, re.M)
 out = {}
 def slug(name):
-    s = name.lower().replace("'", "").replace("’", "")
+    # Hyphens go like apostrophes: Warcraft Logs has "azjolnerub" and "arakarahm" (checked against
+    # its EU realm list, Nov 2026; "azjol-nerub" found no one).
+    s = name.lower().replace("'", "").replace("’", "").replace("-", "")
     s = "".join(c if c.isalnum() else "-" for c in s)
     return "-".join(p for p in s.split("-") if p)
 def key(name):

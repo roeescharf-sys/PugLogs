@@ -7,7 +7,7 @@ local addonName, ns = ...
 -- Instead it listens after the fact: Blizzard's error handler logs every readable error with
 -- C_Log.LogErrorMessage("Lua Error: <message>\n<stack>"), and a hooksecurefunc post-hook runs
 -- after it without changing anything. With BugGrabber installed the game's handler is replaced,
--- so BugGrabber's own "error caught" callback is used as well.
+-- so BugGrabber's own "error caught" event is used as well.
 
 local MAX_KEPT = 20               -- different errors kept
 local MAX_TEXT = 2000             -- characters of message plus stack per error
@@ -32,8 +32,11 @@ end
 
 -- PugLogs files appear as "PugLogs/Live.lua:123" (with or without "Interface/AddOns/").
 -- PugLogs_App's files don't match: "PugLogs_App/" has an underscore after the name.
+-- Taint errors happen in Blizzard's code and name PugLogs only in the message:
+-- "... (execution tainted by 'PugLogs')" or "... while execution tainted by 'PugLogs')".
 local function Ours(text)
 	return text:find("PugLogs[/\\][%w_/\\]+%.lua") ~= nil or text:find("PugLogs[/\\][%w_/\\]+%.xml") ~= nil
+		or text:find("tainted by 'PugLogs'", 1, true) ~= nil
 end
 
 local function Version()
@@ -103,17 +106,23 @@ if C_Log and type(C_Log.LogErrorMessage) == "function" then
 	hooksecurefunc(C_Log, "LogErrorMessage", OnLogged)
 end
 
--- BugGrabber (BugSack) replaces the game's handler; it reports each error it catches.
-local function WatchBugGrabber()
+-- BugGrabber (BugSack) replaces the game's handler, so Blizzard's never logs. BugGrabber 12.x
+-- announces each error it catches with EventRegistry "BugGrabber.BugGrabbed" (the error table's
+-- id); BugGrabber:GetErrorByID gives the error with message and stack. Registering works whether
+-- BugGrabber loads before or after PugLogs.
+local function OnBugGrabbed(_, tableID)
 	local grabber = _G.BugGrabber
-	if type(grabber) ~= "table" or type(grabber.RegisterCallback) ~= "function" then
+	if type(grabber) ~= "table" or type(tableID) ~= "string" then
 		return
 	end
-	pcall(grabber.RegisterCallback, ns, "BugGrabber_BugGrabbed", function(_, err)
-		if type(err) == "table" then
-			SafeRecord(err.message, err.stack)
-		end
-	end)
+	local ok, err = pcall(grabber.GetErrorByID, grabber, tableID)
+	if ok and type(err) == "table" then
+		SafeRecord(err.message, err.stack)
+	end
+end
+
+if EventRegistry and type(EventRegistry.RegisterCallback) == "function" then
+	EventRegistry:RegisterCallback("BugGrabber.BugGrabbed", OnBugGrabbed, ns)
 end
 
 -- Blocked protected actions name the addon instead of raising a Lua error.
@@ -139,7 +148,6 @@ events:SetScript("OnEvent", function(_, event, who, what)
 		end
 		early = {}
 		PugLogsDB.errors = list
-		WatchBugGrabber()
 		return
 	end
 	if Readable(who) == addonName then

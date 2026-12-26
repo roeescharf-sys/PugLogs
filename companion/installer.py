@@ -85,10 +85,22 @@ def install(wow_dir, log=print):
     old = _version(target)
     if old and version_tuple(old) >= version_tuple(new):
         return
+    synced_path = os.path.join(target, "Data", "SyncedLogs.lua")
+    saved_synced = None
+    try:
+        if os.path.isfile(synced_path) and os.path.getsize(synced_path) > 200:
+            with open(synced_path, "rb") as f:
+                saved_synced = f.read()
+    except OSError:
+        saved_synced = None
     try:
         if os.path.isdir(target):
             shutil.rmtree(target)
         shutil.copytree(source, target)
+        if saved_synced is not None:
+            os.makedirs(os.path.dirname(synced_path), exist_ok=True)
+            with open(synced_path, "wb") as f:
+                f.write(saved_synced)
     except OSError as e:
         log(f"Could not install the PugLogs addon into {target}: {e}")
         return

@@ -2,6 +2,7 @@
 local _, ns = ...
 
 local BUTTON_TEXT = "Check logs"
+local MENU_TITLE = "PugLogs" -- a yellow heading, like "Warcraft Logs" and "RaiderIO" above it
 
 -- Group Finder applicants (when you are the one listing a key).
 Menu.ModifyMenu("MENU_LFG_FRAME_MEMBER_APPLY", function(owner, rootDescription)
@@ -16,6 +17,7 @@ Menu.ModifyMenu("MENU_LFG_FRAME_MEMBER_APPLY", function(owner, rootDescription)
 		return
 	end
 	rootDescription:CreateDivider()
+	rootDescription:CreateTitle(MENU_TITLE)
 	rootDescription:CreateButton(BUTTON_TEXT, function()
 		ns.ShowLogsFor(name)
 	end)
@@ -43,13 +45,30 @@ for _, which in ipairs(UNIT_MENUS) do
 			return
 		end
 		local name, realm = contextData.name, contextData.server
-		if contextData.unit and not name then
-			name, realm = UnitName(contextData.unit)
+		if contextData.unit and (not name or not realm or realm == "") then
+			local uName, uRealm = UnitName(contextData.unit)
+			name = name or uName
+			if (not realm or realm == "") and uRealm and uRealm ~= "" then
+				realm = uRealm
+			end
+		end
+		if (not realm or realm == "") and contextData.chatTarget and not ns.IsSecret(contextData.chatTarget) then
+			local _, chatRealm = strsplit("-", contextData.chatTarget, 2)
+			if chatRealm and chatRealm ~= "" then
+				realm = chatRealm
+			end
+		end
+		if (not realm or realm == "") and contextData.accountInfo and contextData.accountInfo.gameAccountInfo then
+			local bnetRealm = contextData.accountInfo.gameAccountInfo.realmName
+			if bnetRealm and bnetRealm ~= "" and not ns.IsSecret(bnetRealm) then
+				realm = bnetRealm
+			end
 		end
 		if not name or ns.IsSecret(name) or ns.IsSecret(realm) then
 			return
 		end
 		rootDescription:CreateDivider()
+		rootDescription:CreateTitle(MENU_TITLE)
 		rootDescription:CreateButton(BUTTON_TEXT, function()
 			ns.ShowLogsFor(name, realm)
 		end)

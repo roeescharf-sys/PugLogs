@@ -5,6 +5,7 @@
 local env = {}
 env.frames = {}
 env.calls = {}            -- names of unknown game functions that were called
+env.menus = {}            -- Menu.ModifyMenu callbacks, by menu tag
 
 local function Noop() end
 
@@ -119,7 +120,39 @@ function env.RunTimers()
 	end
 end
 
+-- Blizzard's Group Finder pieces PugLogs must never call or change (taint, see Filters.lua).
+-- Every call is counted in env.blizzardCalls.
+env.blizzardCalls = {}
+local function Blizzard(name, fn)
+	return function(...)
+		env.blizzardCalls[name] = (env.blizzardCalls[name] or 0) + 1
+		if fn then return fn(...) end
+	end
+end
+local applicationViewer = NewFrame("Frame", nil)
+applicationViewer.DataDisplay = NewFrame("Frame", nil, applicationViewer)
+
+-- EventRegistry: named callbacks (BugGrabber 12.x announces errors this way).
+local registry = {}
+local EventRegistry = {
+	RegisterCallback = function(self, event, fn, owner)
+		registry[event] = registry[event] or {}
+		registry[event][#registry[event] + 1] = { fn = fn, owner = owner }
+	end,
+	TriggerEvent = function(self, event, ...)
+		for _, cb in ipairs(registry[event] or {}) do
+			cb.fn(cb.owner, ...)
+		end
+	end,
+}
+
 local known = {
+	EventRegistry = EventRegistry,
+	LFGListFrame = { ApplicationViewer = applicationViewer },
+	LFGListApplicationViewer_UpdateResultList = Blizzard("LFGListApplicationViewer_UpdateResultList"),
+	LFGListApplicationViewer_UpdateResults = Blizzard("LFGListApplicationViewer_UpdateResults"),
+	LFGListApplicationViewer_UpdateInfo = Blizzard("LFGListApplicationViewer_UpdateInfo"),
+	LFGListUtil_SortApplicants = Blizzard("LFGListUtil_SortApplicants", function(t) table.sort(t) end),
 	CreateFrame = function(kind, name, parent) return NewFrame(kind, name, parent) end,
 	UIParent = NewFrame("Frame", nil),
 	WorldFrame = NewFrame("Frame", nil),
@@ -141,6 +174,8 @@ local known = {
 		NewTicker = function(_, fn) timers[#timers + 1] = fn return { Cancel = Noop, IsCancelled = Noop } end,
 	},
 	C_Log = { LogErrorMessage = Noop, LogMessage = Noop },
+	-- Right-click menus: the changes PugLogs registers, by menu tag, for tests to open.
+	Menu = { ModifyMenu = function(tag, fn) env.menus[tag] = fn end },
 	C_AddOns = {
 		GetAddOnMetadata = function(_, field) return field == "Version" and "test" or nil end,
 		IsAddOnLoaded = function() return false end,

@@ -6,6 +6,7 @@ ns.REGION = "eu"
 local CHARACTER_URL = "https://www.warcraftlogs.com/character/%s/%s/%s"
 local DUNGEON_QUERY = "?zone=%d&boss=%d"
 local RAID_QUERY = "?zone=%d&difficulty=%d"
+local RAID_BOSS_QUERY = "?zone=%d&boss=%d&difficulty=%d"
 
 local PREFIX = "|cff00ccffPugLogs:|r "
 ns.APP_URL = "https://github.com/roeescharf-sys/PugLogs/releases/latest"
@@ -25,6 +26,14 @@ end
 
 function ns.LiveEnabled()
 	return PugLogsDB ~= nil and PugLogsDB.live == true
+end
+
+function ns.HasSyncedLogs()
+	return ns.SyncedLogs ~= nil and type(ns.SyncedLogs.dungeons) == "table" and next(ns.SyncedLogs.dungeons) ~= nil
+end
+
+function ns.LogsAvailable()
+	return ns.LiveEnabled() or ns.HasSyncedLogs()
 end
 
 function ns.SetLive(on)
@@ -115,12 +124,29 @@ end
 -- The dungeon of the group you're in: its listing, or the last listing it had (groups stop
 -- being listed once they're full), or else your own key's.
 function ns.GetGroupDungeon()
+	return ns.RememberGroupDungeon() or byChallengeMapID[PugLogsDB.groupDungeon or 0] or ns.GetKeystoneDungeon()
+end
+
+-- Keeps the listing's dungeon for when the listing ends, and forgets it once you're out of the
+-- group with nothing listed. Called whenever the listing or the group changes (Transport.lua):
+-- when it was only called from GetGroupDungeon, a leader's new listing was never remembered and
+-- the group was looked up for the dungeon of an earlier key.
+function ns.RememberGroupDungeon()
+	if not PugLogsDB then
+		return nil
+	end
 	local dungeon = ns.GetListingDungeon()
+	local raid = not dungeon and ns.GetListingRaid and ns.GetListingRaid(true)
 	if dungeon then
 		PugLogsDB.groupDungeon = dungeon.challengeMapID
-		return dungeon
+		PugLogsDB.groupRaid = nil
+	elseif raid then
+		PugLogsDB.groupRaid = raid.wclEncounterID -- for "Check logs" once the raid group is full
+	elseif not IsInGroup() then
+		PugLogsDB.groupDungeon = nil
+		PugLogsDB.groupRaid = nil
 	end
-	return byChallengeMapID[PugLogsDB.groupDungeon or 0] or ns.GetKeystoneDungeon()
+	return dungeon
 end
 
 -- Looking up the players in your group (a setting in /pl opt, on by default).
@@ -128,12 +154,42 @@ function ns.GroupLookupsActive()
 	return ns.LiveEnabled() and PugLogsDB.groupLookups ~= false and IsInGroup() and not IsInRaid()
 end
 
+-- Showing group member tooltips (works with live lookups or synced data, without screenshots).
+function ns.GroupTooltipsActive()
+	return ns.LogsAvailable() and PugLogsDB.groupLookups ~= false and IsInGroup() and not IsInRaid()
+end
+
 -- Raid listings ---------------------------------------------------------------------
 -- A raid listing works like a dungeon for lookups. Its wclEncounterID is negative and holds
 -- the Warcraft Logs zone and difficulty: -(zone * 10 + difficulty), e.g. -534 = zone 53 Heroic.
+-- A one-boss raid holds the boss instead: -(boss * 10 + difficulty), e.g. -33795 = boss 3379 Mythic
+-- (boss IDs are 1000 and up, zone IDs below 1000).
 
 local WCL_DIFFICULTY = { [14] = 3, [15] = 4, [16] = 5 } -- WoW raid difficulty -> Warcraft Logs
 local DIFFICULTY_NAMES = { [3] = "Normal", [4] = "Heroic", [5] = "Mythic" }
+
+local function RaidTarget(raid, difficulty)
+	return { name = DIFFICULTY_NAMES[difficulty] .. " " .. raid.name, raid = raid,
+		difficulty = difficulty, wclEncounterID = -((raid.wclBossID or raid.wclZoneID) * 10 + difficulty) }
+end
+
+-- The season raid whose name is in text ("The Tidebound Grotto (Mythic)"), at the WoW
+-- difficulty given, or else the one the text names.
+local function FindRaid(text, wowDifficulty)
+	if not text or ns.IsSecret(text) then
+		return nil
+	end
+	for _, raid in ipairs(ns.Season.raids or {}) do
+		if text:find(raid.match or raid.name, 1, true) then
+			local difficulty = (wowDifficulty and not ns.IsSecret(wowDifficulty) and WCL_DIFFICULTY[wowDifficulty])
+				or (text:find("Mythic", 1, true) and 5) or (text:find("Heroic", 1, true) and 4)
+				or (text:find("Normal", 1, true) and 3)
+			if difficulty then
+				return RaidTarget(raid, difficulty)
+			end
+		end
+	end
+end
 
 -- The raid you're listing, if any. Only while raid lookups are on (/pl opt), unless always.
 function ns.GetListingRaid(always)
@@ -146,19 +202,28 @@ function ns.GetListingRaid(always)
 		return nil
 	end
 	local info = C_LFGList.GetActivityInfoTable(activityID)
-	local name = info and info.fullName
-	if not name or ns.IsSecret(name) then
+	return info and FindRaid(info.fullName, info.difficultyID)
+end
+
+-- The raid of your raid group: the raid instance you're in, or else the raid it was listed for.
+function ns.GetGroupRaid()
+	if not IsInRaid() then
 		return nil
 	end
-	for _, raid in ipairs(ns.Season.raids or {}) do
-		if name:find(raid.name, 1, true) then
-			local wowDifficulty = info.difficultyID
-			local difficulty = (wowDifficulty and not ns.IsSecret(wowDifficulty) and WCL_DIFFICULTY[wowDifficulty])
-				or (name:find("Mythic", 1, true) and 5) or (name:find("Heroic", 1, true) and 4)
-				or (name:find("Normal", 1, true) and 3)
-			if difficulty then
-				return { name = DIFFICULTY_NAMES[difficulty] .. " " .. raid.name, raid = raid,
-					difficulty = difficulty, wclEncounterID = -(raid.wclZoneID * 10 + difficulty) }
+	local inInstance, instanceType = IsInInstance()
+	if inInstance and instanceType == "raid" then
+		local instanceName, _, difficultyID = GetInstanceInfo()
+		local raid = FindRaid(instanceName, difficultyID)
+		if raid then
+			return raid
+		end
+	end
+	local saved = PugLogsDB and PugLogsDB.groupRaid
+	if type(saved) == "number" and saved < 0 then
+		local first, difficulty = math.floor(-saved / 10), -saved % 10
+		for _, raid in ipairs(ns.Season.raids or {}) do
+			if (raid.wclBossID or raid.wclZoneID) == first and DIFFICULTY_NAMES[difficulty] then
+				return RaidTarget(raid, difficulty)
 			end
 		end
 	end
@@ -206,7 +271,9 @@ end
 
 function ns.BuildLogsURL(name, realm, dungeon)
 	local url = CHARACTER_URL:format(ns.REGION, ns.GetRealmSlug(realm), name)
-	if dungeon and dungeon.raid then
+	if dungeon and dungeon.raid and dungeon.raid.wclBossID then
+		url = url .. RAID_BOSS_QUERY:format(dungeon.raid.wclZoneID, dungeon.raid.wclBossID, dungeon.difficulty)
+	elseif dungeon and dungeon.raid then
 		url = url .. RAID_QUERY:format(dungeon.raid.wclZoneID, dungeon.difficulty)
 	elseif dungeon then
 		url = url .. DUNGEON_QUERY:format(ns.Season.wclZoneID, dungeon.wclEncounterID)
@@ -221,7 +288,7 @@ function ns.ShowLogsFor(fullName, realm, dungeon)
 		return
 	end
 	local name, playerRealm = ns.SplitNameRealm(fullName, realm)
-	dungeon = dungeon or ns.GetListingDungeon() or ns.GetListingRaid(true) or ns.GetKeystoneDungeon()
+	dungeon = dungeon or ns.GetListingDungeon() or ns.GetListingRaid(true) or ns.GetGroupRaid() or ns.GetKeystoneDungeon()
 	local title = name .. " - " .. (dungeon and dungeon.name or "all dungeons")
 	ns.ShowCopyPopup(title, ns.BuildLogsURL(name, playerRealm, dungeon))
 end
@@ -241,7 +308,7 @@ end
 -- looking up a player called "paste".
 local MOVED = {
 	app = "The PugLogs app download link is in /pl opt.",
-	sort = "Choose the order of the applicant list in /pl opt.",
+	sort = "Sort applicants with the buttons at the top of the PugLogs panel.",
 	live = "Turn live lookups on or off in /pl opt.",
 	wcl = "Use \"Change API Key\" at the bottom of the PugLogs app window.",
 }

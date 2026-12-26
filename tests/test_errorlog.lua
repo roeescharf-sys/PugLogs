@@ -80,3 +80,28 @@ assert(#last.message <= 500 and #last.message + #last.stack <= 2000, "text is li
 PugLogsDB.errors[1].last = time() - 15 * 86400
 env.Fire("ADDON_LOADED", "PugLogs")
 assert(Count() == 19, "old errors dropped")
+
+-- Taint errors happen in Blizzard's code: PugLogs is named only in the message (BugSack, 13 Nov 2026).
+local n = Count()
+Log("Blizzard_GroupFinder/Mainline/LFGList.lua:1760: attempt to compare a secret number value (execution tainted by 'PugLogs')",
+	"[Blizzard_GroupFinder/Mainline/LFGList.lua]:1760: in function 'LFGListApplicationViewer_UpdateInfo'")
+Log("Blizzard_GroupFinder/Mainline/LFGList.lua:1699: attempt to perform boolean test on field 'censored' (a secret boolean value, while execution tainted by 'PugLogs')", "")
+assert(Count() == math.min(20, n + 2), "taint errors naming PugLogs are recorded")
+Log("Blizzard_GroupFinder/Mainline/LFGList.lua:1760: attempt to compare a secret number value (execution tainted by 'PugLogs_App')", "")
+assert(Count() == math.min(20, n + 2), "PugLogs_App taint is not PugLogs")
+
+-- BugGrabber (BugSack): errors arrive through EventRegistry "BugGrabber.BugGrabbed" with the error's id.
+local grabbed = {
+	["table: 01"] = { message = "Interface/AddOns/PugLogs/Panel.lua:300: attempt to index a nil value", stack = "[PugLogs/Panel.lua]:300" },
+	["table: 02"] = { message = "Interface/AddOns/WeakAuras/Init.lua:5: boom", stack = "" },
+}
+BugGrabber = { GetErrorByID = function(self, id) return grabbed[id] end }
+PugLogsDB.errors = {}
+EventRegistry:TriggerEvent("BugGrabber.BugGrabbed", "table: 01")
+EventRegistry:TriggerEvent("BugGrabber.BugGrabbed", "table: 02")
+EventRegistry:TriggerEvent("BugGrabber.BugGrabbed", "table: 99")
+assert(Count() == 1 and PugLogsDB.errors[1].message:find("Panel.lua:300", 1, true), "BugGrabber errors: ours only")
+BugGrabber = { GetErrorByID = function() error("broken BugGrabber") end }
+EventRegistry:TriggerEvent("BugGrabber.BugGrabbed", "table: 01")
+assert(Count() == 1, "a broken BugGrabber doesn't break the recorder")
+BugGrabber = nil
