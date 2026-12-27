@@ -626,7 +626,38 @@ def dungeon_coverage(wow_dir):
     return out
 
 
-def _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True):
+def merge_dungeon_lines(old, new, done_specs):
+    """Adds a sync of some specs to a dungeon's saved lines, one line per player and role.
+
+    done_specs: the specs ("MAGE:Frost") this sync read to the end. Only their saved runs are
+    replaced. The lines don't hold the class, so a name two classes share ("Frost") is only
+    replaced when both are done."""
+    done_names = {SPEC_BY_KEY[k]["spec"] for k in done_specs if k in SPEC_BY_KEY}
+    replaced = done_names - {s["spec"] for s in ALL_SPECS if s["key"] not in done_specs}
+
+    def parse(line):
+        f = line.split("|")
+        return (f[0], f[1]), (f[3] == "1", int(f[2])), f[7]
+
+    merged = {}
+    for line in new:
+        who, run, spec = parse(line)
+        merged[who] = (run, spec, line)
+    for line in old:
+        try:
+            who, run, spec = parse(line)
+        except (IndexError, ValueError):
+            continue  # damaged line
+        if spec in replaced:
+            continue
+        now = merged.get(who)
+        # The same key: the new run, unless its spec is still being read (numbers can be missing).
+        if now is None or run > now[0] or (run == now[0] and now[1] not in done_names):
+            merged[who] = (run, spec, line)
+    return [merged[who][2] for who in sorted(merged)]
+
+
+def _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True, done_specs=None):
     path = addon_data_path(wow_dir)
     if not path:
         raise RuntimeError("World of Warcraft folder not found")
@@ -636,6 +667,8 @@ def _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True):
         merged.update(read_existing_dungeons(wow_dir))
     for enc_id, lines in dungeons_data.items():
         if lines:
+            if done_specs is not None and merged.get(enc_id):
+                lines = merge_dungeon_lines(merged[enc_id], lines, done_specs.get(enc_id, set()))
             merged[enc_id] = lines
     # Recompute totals across all kept + newly synced dungeons.
     players = set()
@@ -657,10 +690,12 @@ def _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True):
     return path, len(players), total_entries
 
 
-def write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True):
+def write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True, done_specs=None):
+    """done_specs: {dungeon ID: specs read to the end}; the runs of other specs are kept.
+    None replaces the whole dungeon."""
     with _data_lock:
         keep_synced_data(wow_dir)  # emptied by an addon update: put it back, so this sync adds to it
-        result = _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons)
+        result = _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons, done_specs)
         keep_synced_data(wow_dir)
         return result
 
@@ -919,7 +954,13 @@ class Syncer:
                 "playerCount": len(unique_players),
                 "entryCount": total_entries,
             }
-            path, merged_players, merged_entries = write_synced_lua(wow_dir, dungeons_lines, meta)
+            done_specs = {}
+            for d_id in collected:
+                unread = {s["spec"]["key"] for s in all_streams
+                          if s["dungeonId"] == d_id and s["streamId"] not in done_streams}
+                done_specs[d_id] = {s["spec"]["key"] for s in all_streams if s["dungeonId"] == d_id} - unread
+            path, merged_players, merged_entries = write_synced_lua(
+                wow_dir, dungeons_lines, meta, done_specs=done_specs)
             meta["playerCount"] = merged_players
             meta["entryCount"] = merged_entries
             meta["outputPath"] = path

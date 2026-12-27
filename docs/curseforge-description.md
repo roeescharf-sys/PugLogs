@@ -44,8 +44,9 @@ You can use the app in two ways:
   the highest key that WoW itself reports for them in your dungeon, marked **no log**.
 - The percentile in synced data is calculated by PugLogs from the leaderboard, so it can differ from
   the one on Warcraft Logs.
-- **After you update the addon through CurseForge or Wago, sync again.** The update replaces the
-  synced data. Updates installed by the PugLogs app keep it.
+- **After you update the addon through CurseForge or Wago, open the app once.** The update replaces
+  the synced data with an empty file. The app keeps a copy and puts it back within a minute. Then
+  type `/reload` in WoW.
 - Raids aren't part of the sync. They need live lookups.
 
 ---
