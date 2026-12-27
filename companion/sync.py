@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -21,6 +22,9 @@ CONFIG_FILE = os.path.expanduser("~/.config/puglogs/sync.json")
 STATE_FILE = os.path.expanduser("~/.config/puglogs/sync-state.json")
 CHECKPOINT_FILE = os.path.expanduser("~/.config/puglogs/sync-checkpoint.json")
 COSTS_FILE = os.path.expanduser("~/.config/puglogs/sync-costs.json")
+# A copy of the user's own synced data. The addon download ships an empty SyncedLogs.lua, so an update
+# through CurseForge or Wago replaces the synced one; the app puts it back from here.
+BACKUP_FILE = os.path.expanduser("~/.config/puglogs/synced-logs.lua")
 AUTO_INTERVALS = (0, 1, 6, 12, 24)
 
 # Current season dungeons: loaded from PugLogs/Data/Season.lua when present (fallback below).
@@ -534,6 +538,61 @@ def addon_data_path(wow_dir):
     return os.path.join(wow_dir, "Interface", "AddOns", "PugLogs", "Data", "SyncedLogs.lua")
 
 
+_data_lock = threading.RLock()  # a sync writing the data, and the backup copying it
+
+
+def has_synced_data(path):
+    """True for a complete file written by a sync; False for the empty one in the addon download,
+    a cut-off one, or none."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(500)
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 20))
+            tail = f.read()
+    except OSError:
+        return False
+    return b"ns.SyncedLogs = {" in head and tail.rstrip().endswith(b"}")
+
+
+def _copy_whole(source, target):
+    """Copies a file so that the target is never half written."""
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".tmp"
+    shutil.copyfile(source, tmp)
+    shutil.copystat(source, tmp)  # same time as the original: see keep_synced_data
+    os.replace(tmp, target)
+
+
+def keep_synced_data(wow_dir, log=None):
+    """Keeps a copy of the synced data, and puts it back after an addon update emptied it.
+    Returns "saved", "restored" or None (nothing to do)."""
+    path = addon_data_path(wow_dir)
+    # No file at all: the addon isn't installed, or is older than syncing.
+    if not path or not os.path.isfile(path):
+        return None
+    with _data_lock:
+        try:
+            if has_synced_data(path):
+                now = os.stat(path)
+                try:
+                    kept = os.stat(BACKUP_FILE)
+                    if kept.st_size == now.st_size and abs(kept.st_mtime - now.st_mtime) < 3:
+                        return None  # already kept (some drives round times to 2 seconds)
+                except OSError:
+                    pass
+                _copy_whole(path, BACKUP_FILE)
+                return "saved"
+            if not has_synced_data(BACKUP_FILE):
+                return None  # never synced
+            _copy_whole(BACKUP_FILE, path)
+        except OSError:
+            return None  # e.g. the addon is being updated right now: tried again in 30 seconds
+    if log:
+        log("An addon update removed your synced data - PugLogs put it back. In WoW, type /reload.")
+    return "restored"
+
+
 def read_existing_dungeons(wow_dir):
     """Reads existing dungeon blocks from SyncedLogs.lua so partial/incremental syncs merge instead of wiping."""
     path = addon_data_path(wow_dir)
@@ -567,7 +626,7 @@ def dungeon_coverage(wow_dir):
     return out
 
 
-def write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True):
+def _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True):
     path = addon_data_path(wow_dir)
     if not path:
         raise RuntimeError("World of Warcraft folder not found")
@@ -596,6 +655,14 @@ def write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True):
         f.write(content)
     os.replace(tmp, path)
     return path, len(players), total_entries
+
+
+def write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True):
+    with _data_lock:
+        keep_synced_data(wow_dir)  # emptied by an addon update: put it back, so this sync adds to it
+        result = _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons)
+        keep_synced_data(wow_dir)
+        return result
 
 
 def _build_batch_query(requests_list, region):
@@ -699,6 +766,7 @@ class Syncer:
         time.sleep(5)
         while True:
             try:
+                keep_synced_data(self._get_wow_dir(), self._log)
                 cfg = self.config()
                 hours = cfg.get("autoEveryHours") or 0
                 with self._lock:

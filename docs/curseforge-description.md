@@ -10,15 +10,43 @@ Group Finder.
 
 PugLogs comes in two parts:
 
-- **The addon** (this download): filters, the applicant panel (with Logs, Invite/Decline, applicant
-  notes, and Main M+ Rating from Raider.IO), My players and Check logs links. These work on their own.
+- **The addon** (this download): filters, the applicant panel (with Logs, Invite and Decline
+  buttons and applicant notes), My players and Check logs links. These work on their own. If you
+  have the Raider.IO addon, the panel also shows the rating of an applicant's main.
 - **The free PugLogs app** for Windows and macOS: fetches runs from Warcraft Logs using your own
-  free API key — either via **Sync to WoW** (pull leaderboards for your chosen key range, dungeons,
-  classes/specs and DPS/HPS/Boss DPS into the addon, then close the app with no barcodes, no
-  screenshots and no pasting) or via **Live mode** (look up any applicant on demand).
-  Download: https://github.com/roeescharf-sys/PugLogs/releases/latest
+  free API key. Download: https://github.com/roeescharf-sys/PugLogs/releases/latest
+
+You can use the app in two ways:
+
+- **Sync to WoW:** download the leaderboards for the keys, dungeons and specs you choose into the
+  addon. After that you play without the app, screenshots or pasting.
+- **Live lookups:** the app looks up each applicant when they apply, and you paste the results into
+  WoW.
 
 ![The PugLogs app window](https://raw.githubusercontent.com/roeescharf-sys/PugLogs/main/docs/images/app-light.png)
+
+---
+
+## Sync to WoW
+
+1. In the app, click **Sync to WoW**. Choose the key levels (+21 and up by default), dungeons,
+   classes and specs, and DPS, HPS or Boss DPS for each role.
+2. Click **Sync Now** and wait until it's done. The app shows an estimate first. All dungeons and
+   specs from +21 can take several hours, because Warcraft Logs limits how much a key can read per
+   hour. The app waits for each reset and continues by itself. Fewer dungeons, specs or key levels
+   are faster.
+3. In WoW, type `/reload`.
+4. Turn off live lookups in `/pl opt`. You can close the app now.
+
+- **Auto-sync** repeats the sync every hour, every 6 or 12 hours, or once a day while the app is
+  open. Type `/reload` to load the new data.
+- Synced data holds **logged runs in the key levels you chose**. For anyone else, the addon shows
+  the highest key that WoW itself reports for them in your dungeon, marked **no log**.
+- The percentile in synced data is calculated by PugLogs from the leaderboard, so it can differ from
+  the one on Warcraft Logs.
+- **After you update the addon through CurseForge or Wago, sync again.** The update replaces the
+  synced data. Updates installed by the PugLogs app keep it.
+- Raids aren't part of the sync. They need live lookups.
 
 ---
 
@@ -36,23 +64,30 @@ Looked up today
 ```
 
 - **DPS, or HPS for healers**, with the **percentile** Warcraft Logs shows on the log (same spec,
-  same key level), in Warcraft Logs' colours. In the app you choose per role whether to see DPS,
-  HPS or both - a tank's DPS and HPS, for example.
+  same key level), in Warcraft Logs' colours. In the app you choose DPS, HPS and **Boss DPS**
+  (damage to bosses only) for each role, in any combination - a tank's DPS and HPS, for example.
 - **The right run:** runs in the role they applied as come first. You get their highest timed run (the
   best percentile if they timed that level more than once); if nothing is timed, their highest run, marked as over time. The date of the run is shown too.
+- **Higher runs over time:** if they finished a higher key but didn't time it, you see that run in
+  red as well (live lookups).
+- **Higher keys from WoW:** if WoW reports a higher key than their log, you see both, for example
+  `+22 (+21)`.
 - **Runs without a log:** if nobody logged their highest timed run, you see it marked **no log**,
   with the numbers of their best logged run under it.
 - **Warnings:** if they have no runs in the role they applied as, you see another role's run with
   a red warning; a run in another spec of the same role gets an orange one.
 - **"No logs in this dungeon this season"** and **"Logs hidden"** (they hid their rankings on
-  Warcraft Logs) are shown as such.
-- **Saved lookups:** every lookup is kept, 1 day by default (up to 365 in the app's Settings).
+  Warcraft Logs) are shown as such. If the name belongs to another character on Warcraft Logs, for
+  example after a rename, live lookups tell you that too.
+- **Saved lookups:** every live lookup is kept, 1 day by default (up to 365 in the app's Settings).
   Someone who applies again shows their run right away, with no new paste and no API points spent.
   The tooltip says when they were looked up. Saved runs are per dungeon.
 - **Look up logs again:** right-click an applicant or group member to fetch their logs fresh, then
-  Paste logs again.
+  Paste logs again (live lookups).
 
-### Getting the results into WoW: Paste logs
+### Getting live lookups into WoW: Paste logs
+
+If you use Sync to WoW, you don't need this.
 
 Addons can't receive data from other programs while the game runs, but they can take text you
 paste. Click **Paste logs** (above your group's role icons in the Group Finder), wait for
@@ -70,12 +105,13 @@ Next to the Group Finder, PugLogs shows its own list of your applicants:
 
 - **Without the filtered ones**, grouped by role (tanks, healers, DPS).
 - **Sort by Log, DPS, Rating, iLvl, Role or Applied order.** A group that applied together is
-  sorted by its best member and stays together. Alts with a higher main (via Raider.IO) show their
-  main's rating next to theirs and sort by the higher of the two.
-- Each row: role, name in class colour (with a note icon if they wrote an applicant note — full note
-  in the tooltip), item level, rating and their run (key, timed or over, percentile, DPS or HPS).
-  `!` = run in another role, `*` = another spec. If they timed a higher key live in WoW than your
-  synced log, it shows as `+22 (+21)`.
+  sorted by its best member and stays together. With the Raider.IO addon,
+  alts with a higher-rated main show their main's rating next to theirs and sort by the higher of
+  the two.
+- Each row: role, name in class colour (with a note icon if they wrote an applicant note - the full note
+  is in the tooltip), item level, rating and their run (key, timed or over, percentile, DPS or HPS).
+  `!` = run in another role, `*` = another spec. A number in brackets, as in `+22 (+21)`, is the
+  key of their best log when their highest key has none.
 - **Logs, Invite (+) and Decline (x)** buttons on each application.
 - Hover a row for the full tooltip. The footer counts the filtered applicants and lists them with
   the reason on hover.
@@ -93,8 +129,8 @@ Set them in `/pl opt`:
 - **Classes and specs** - a box for each; ticking a class ticks all its specs
 - **Specs already in your group** (you included) are filtered out automatically and come back when
   that player leaves; chat tells you when this happens. Optionally whole classes.
-- **Minimum DPS** (in thousands) for DPS applicants, using the run PugLogs shows for them (needs the
-  app and a paste)
+- **Minimum DPS** (in thousands) for DPS applicants, using the run PugLogs shows for them (needs
+  synced data or a paste)
 
 Filtered applicants are never looked up, so they cost no API points. To see why someone was
 filtered, hover the panel's footer, e.g. "item level 325 < 330" or "a Frost Mage is already in your
@@ -124,16 +160,18 @@ guild or communities - and choose **Add to my players...** to mark them **Good**
 
 ## Players in your group (with the app)
 
-PugLogs also looks up the players in your party for your group's dungeon (its listing, the last one
-it had, or your own key), whether or not you're the leader. After Paste logs, hover them to see
-their run. On by default; `/pl paste` opens the paste box when your group isn't listed.
+Hover the players in your party, or yourself, to see their run in your group's dungeon (its listing,
+the last one it had, or your own key), whether or not you're the leader. This works with synced data
+right away. With live lookups, the app looks up your party members and you Paste logs first. If your
+group isn't listed, `/pl paste` opens the paste box. On by default.
 
-## Raids (with the app, off by default)
+## Raids (with live lookups, off by default)
 
 Turn on **Look up raid applicants** in `/pl opt`. When you list the current raid, each applicant
-shows their **bosses killed** at your difficulty and their **average parse**, best and median. A
-raid lookup costs more API points than a dungeon one (about 5 against 1.3), and the filters don't
-apply to raids. Needs an English game client for now.
+shows their **bosses killed** at your difficulty and their **average parse**, best and median. For a
+one-boss raid such as The Tidebound Grotto, you see their kills and the DPS or HPS of their best
+kill. A full raid costs more of your hourly limit than a dungeon (about 5 ranking points per player
+against 2), and the filters don't apply to raids. Needs an English game client for now.
 
 ## Check logs (no app needed)
 
@@ -149,7 +187,8 @@ dungeon (or your raid and difficulty). Press Cmd+C / Ctrl+C and paste it in your
   itself within seconds. Click a key level to open that exact log, click a name for their Warcraft
   Logs page.
 - **Sort** (applied order, role, rating, log) and its own **filters**.
-- **Settings:** how long to keep lookups, DPS/HPS per role, coloured names, spec icons.
+- **Settings:** how long to keep lookups, DPS/HPS/Boss DPS per role, coloured names, spec icons.
+- **Sync to WoW**, with an estimate of the time and the number of synced runs per dungeon.
 - A **meter of your Warcraft Logs API use** with the time until it resets. **Keep on top** floats
   the window over WoW (windowed mode).
 - **Installs and updates the addon** for you, and tells you when a new version is out (with the
@@ -169,12 +208,16 @@ dungeon (or your raid and difficulty). Press Cmd+C / Ctrl+C and paste it in your
 2. Start it. It installs the addon and walks you through making a **free Warcraft Logs API key**
    (about a minute). The key stays on your computer.
 3. In WoW, type `/reload` (restart the game the first time).
-4. If you had PugLogs before the app, turn on live lookups: tick the **PugLogs** box in the Group
-   Finder or use `/pl opt`. Paste logs only shows while they are on.
+4. Choose how you want to use it:
+   - **Sync to WoW:** follow the steps at the top of this page.
+   - **Live lookups:** make sure the **PugLogs** box in the Group Finder is ticked (Paste logs only
+     shows while it is), and start the app before you list a key.
 
-Then start the app before you list a key. Everyone who uses PugLogs makes their own free key: it
-allows 720 points an hour, and a dungeon lookup costs about 2.6 points per player, so about 250 new
-players an hour. If the hour runs out, lookups pause and continue by themselves when it resets.
+Everyone who uses PugLogs makes their own free key, and Warcraft Logs limits how much each key can
+read per hour. A live lookup of a new player costs 2 ranking points, plus 1 for each extra number you
+turn on. With a limit of 250 ranking points, that is about 120 new players an hour. The meter in the app shows
+your own limit. If the hour runs out, lookups and syncs pause and continue by themselves when it
+resets.
 
 ## Commands
 
@@ -192,9 +235,9 @@ again** and **Add to my players...** in the right-click menu.
 ## Good to know
 
 - PugLogs never plays for you or sends chat messages. With live lookups on, it shows a small faint
-  code in the top-left corner and takes a screenshot when your applicants change; the app reads it
-  and deletes it. Never in combat or during a key, and your own screenshots are never touched. With
-  live lookups off, it takes no screenshots.
+  code near the top-left corner and takes a screenshot when your applicants or group change and when
+  you paste; the app reads it and deletes it. Never in combat or during a key, and your own
+  screenshots are never touched. With live lookups off, it takes no screenshots.
 - The app talks to Warcraft Logs and GitHub (update check). Error reports go to the developer only
   when you click Send Report, or automatically if you turn that on.
   You can add your Discord name, so the developer can message you. Without it, reports are anonymous.

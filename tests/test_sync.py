@@ -1,11 +1,14 @@
 """Tests for companion/sync.py (leaderboard sync config, formatting and Lua export)."""
 import os
 import sys
+import tempfile
 
 ROOT = os.environ.get("PUGLOGS_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "companion"))
 
 import sync
+
+sync.BACKUP_FILE = os.path.join(tempfile.mkdtemp(), "synced-logs.lua")  # not the real one
 
 
 def test_helpers():
@@ -86,7 +89,6 @@ def test_build_and_render_lua():
     assert "[12993] = [=[ownxx-tarren-mill|D|23|1|1737|444360|98|Frost|1797627161|dps|bossdps:86121:92]=]," in lua_src
 
     # Incremental dungeon merge preserves previously synced dungeons.
-    import tempfile
     tmp = tempfile.mkdtemp()
     sync.write_synced_lua(tmp, {12993: lines}, {"syncedAt": 1, "region": "EU", "minKey": 21})
     other = ["alice-kazzak|H|22|1|1800|250000|90|Holy|1797627161|hps"]

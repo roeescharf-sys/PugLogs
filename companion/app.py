@@ -891,6 +891,7 @@ def use_wow_dir(wow_dir):
     with state.lock:
         state.wow_missing = False
     installer.install(wow_dir, log=state.log)
+    sync.keep_synced_data(wow_dir, log=state.log)
     global _watching_errors
     if not _watching_errors:
         _watching_errors = True
