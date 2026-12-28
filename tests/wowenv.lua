@@ -152,6 +152,7 @@ local known = {
 	LFGListApplicationViewer_UpdateResultList = Blizzard("LFGListApplicationViewer_UpdateResultList"),
 	LFGListApplicationViewer_UpdateResults = Blizzard("LFGListApplicationViewer_UpdateResults"),
 	LFGListApplicationViewer_UpdateInfo = Blizzard("LFGListApplicationViewer_UpdateInfo"),
+	LFGListUtil_SetSearchEntryTooltip = Noop,
 	LFGListUtil_SortApplicants = Blizzard("LFGListUtil_SortApplicants", function(t) table.sort(t) end),
 	CreateFrame = function(kind, name, parent) return NewFrame(kind, name, parent) end,
 	UIParent = NewFrame("Frame", nil),

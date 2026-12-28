@@ -68,7 +68,8 @@
   .conn .dot.ok { background: var(--apple-green); } .conn .dot.warn { background: var(--apple-orange); }
   .conn .dot.bad { background: var(--apple-red); } .conn .dot.wait { background: var(--secondary); }
   .conn code { overflow-wrap: anywhere; }
-  #rate { display: inline-flex; align-items: center; gap: 8px; color: var(--secondary); white-space: nowrap; font-variant-numeric: tabular-nums; margin-inline-start: auto; }
+  .allow { display: inline-flex; align-items: center; gap: 8px; }
+  #rate { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; color: var(--secondary); white-space: nowrap; font-variant-numeric: tabular-nums; margin-inline-start: auto; }
   .meter { width: 72px; height: 4px; background: var(--fill-quiet-press); border-radius: 999px; overflow: hidden; }
   .meter > div { height: 100%; background: var(--apple-green); border-radius: inherit; transition: width .3s ease; }
   .meter.warn > div { background: var(--apple-orange); } .meter.full > div { background: var(--apple-red); }
@@ -174,6 +175,11 @@
   .classes { display: grid; grid-template-columns: 140px repeat(4, max-content); gap: 0 18px; align-items: center; overflow-x: auto; }
   .classes label { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; white-space: nowrap; }
   .classes .cls { font-weight: 600; }
+  /* The Sync panel puts each class in a box of its own: one class per row, its specs beside it. */
+  #sSpecs { display: block; }
+  #sSpecs .cls { display: flex; flex-wrap: wrap; gap: 0 18px; }
+  #sSpecs .clsHead { width: 140px; }
+  #sSpecs .spec { font-weight: 400; }
   .classes .cls .cdot { margin: 0; }
   .classes label.off { color: var(--disabled); }
 
@@ -206,6 +212,15 @@
   #syncPanel .dungSync { min-height: 22px; padding: 0 8px; font-size: 0.75rem; }
   #syncPanel .syncBar { height: 6px; border-radius: 999px; background: var(--fill-quiet-press); overflow: hidden; }
   #syncPanel .syncBar > div { height: 100%; background: var(--apple-blue); border-radius: inherit; transition: width .3s ease; width: 0%; }
+  #syncPanel table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  #syncPanel th { text-align: start; font-weight: 500; color: var(--secondary); }
+  #syncPanel th, #syncPanel td { padding: 5px 14px 5px 0; vertical-align: top; }
+  #syncPanel tbody tr.first td { border-top: 1px solid var(--fill-quiet-press); }
+  #syncPanel .tableWrap { overflow-x: auto; }
+  #syncPanel td.none, #syncPanel td.old { color: var(--secondary); }
+  #syncPanel summary { cursor: pointer; }
+  #syncPanel .mobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 14px; margin: 10px 0; }
+  #syncPanel .mobs label { min-height: 28px; }
   #syncPanel .syncStatus { font-variant-numeric: tabular-nums; }
 
   @media (max-width: 520px) {
@@ -227,8 +242,10 @@
     <span id="listing" role="status">Waiting for the addon...</span>
     <span id="updated"></span>
     <span id="conn" class="conn" role="status" hidden></span>
-    <span id="rate" hidden>
-      <span id="rateText"></span> <span class="meter" id="meter" aria-hidden="true"><div></div></span> <span id="resetIn"></span>
+    <span id="rate">
+      <span class="allow" id="rankBox">Ranking points <span id="rankText">&ndash;</span> <span class="meter" id="rankMeter" aria-hidden="true"><div></div></span></span>
+      <span class="allow" title="Used this hour for boss and priority damage, and a little for every lookup.">Ordinary points <span id="ordText">&ndash;</span> <span class="meter" id="ordMeter" aria-hidden="true"><div></div></span></span>
+      <span id="resetIn"></span>
     </span>
   </div>
   <div class="copy">
@@ -274,14 +291,31 @@
         <span class="meta">to</span>
         <select id="sMaxKey" class="select" aria-label="Maximum key level"></select></label>
       <label class="toggle"><span class="meta">Auto-sync</span>
-        <select id="sAuto" class="select" title="Automatically run sync on a schedule and resume unfinished multi-hour scans">
+        <select id="sAuto" class="select" title="Start a new sync on a schedule">
           <option value="0">Off (manual)</option>
           <option value="1">Every hour</option>
           <option value="6">Every 6 hours</option>
           <option value="12">Every 12 hours</option>
           <option value="24">Once a day</option>
         </select></label>
+      <label class="toggle"><span class="meta">Use each hour</span>
+        <select id="sShare" class="select" title="The rest of your hourly Warcraft Logs points stays free for looking up applicants">
+          <option value="100">All my points</option>
+          <option value="50">Half of my points</option>
+          <option value="25">A quarter of my points</option>
+        </select></label>
       <span class="meta" id="sEstimate"></span>
+    </div>
+    <div class="row">
+      <label class="toggle"><span class="meta rowLabel">Keys you already synced</span>
+        <select id="sRefresh" class="select" title="Auto-sync always reads everything selected">
+          <option value="0">Skip</option>
+          <option value="24">Skip, unless over 1 day old</option>
+          <option value="72">Skip, unless over 3 days old</option>
+          <option value="168">Skip, unless over 7 days old</option>
+          <option value="-1">Read again</option>
+        </select></label>
+      <span class="meta" id="sToSync"></span>
     </div>
     <div class="row">
       <span class="meta rowLabel">Dungeons</span>
@@ -290,6 +324,13 @@
       <button class="btn" id="sDungNone" type="button">None</button>
     </div>
     <div class="syncGrid" id="sDungeons"></div>
+    <div>
+      <h3 class="section-title">Already synced</h3>
+      <div class="tableWrap"><table>
+        <thead><tr><th>Dungeon</th><th>Runs</th><th>Keys</th><th>Specs</th><th>Synced</th></tr></thead>
+        <tbody id="sHistory"></tbody>
+      </table></div>
+    </div>
     <div class="row">
       <span class="meta rowLabel">DPS for</span>
       <label class="toggle"><input type="checkbox" data-smetric="dps" data-srole="TANK"> Tanks</label>
@@ -318,11 +359,27 @@
     </div>
     <div class="classes" id="sSpecs"></div>
     <div class="row">
+      <label class="toggle"><span class="meta rowLabel">Boss and priority damage</span>
+        <select id="sPriority" class="select" title="DPS in the boss fights and on priority mobs, fetched after each sync"></select></label>
+      <button class="btn" id="sPriorityBtn" type="button" hidden>Get It Now</button>
+      <span class="meta" id="sPriorityText"></span>
+    </div>
+    <details id="sMobs"><summary class="meta">Choose your priority mobs</summary>
+      <div class="row">
+        <select id="sMobDungeon" class="select" aria-label="Dungeon"></select>
+        <button class="btn" id="sMobReset" type="button">Use PugLogs' List</button>
+        <span class="meta" id="sMobText"></span>
+      </div>
+      <div class="mobs" id="sMobList"></div>
+      <p class="meta note">The number is the enemy forces a mob gives. PugLogs' list has the mobs worth 20 or more. In WoW, click Mobs in the PugLogs panel to choose which of these you see one by one. Bosses have their own number. Changing this costs no Warcraft Logs points. Type /reload in WoW afterwards.</p>
+    </details>
+    <div class="row">
       <button class="btn btn-prominent" id="sStartBtn" type="button">Sync Now</button>
       <button class="btn btn-destructive" id="sStopBtn" type="button" hidden>Stop</button>
       <span class="meta syncStatus" id="sStatus" role="status"></span>
     </div>
     <div class="syncBar" id="sBarWrap" hidden><div id="sBar"></div></div>
+    <p class="meta note" id="sSequence" hidden></p>
   </section>
   <section id="settings" class="group" hidden>
     <div>
@@ -351,7 +408,12 @@
       <label class="toggle"><input type="checkbox" data-metric="bossdps" data-mrole="HEALER"> Healers</label>
       <label class="toggle"><input type="checkbox" data-metric="bossdps" data-mrole="DAMAGER"> DPS</label>
     </div>
-    <p class="meta note">Each number costs about 1.3 Warcraft Logs API points per player. A role with nothing ticked isn't looked up. Boss DPS counts only damage done to bosses.</p>
+    <div class="row">
+      <span class="meta rowLabel">Boss and priority damage</span>
+      <label class="toggle"><input type="checkbox" id="priorityOn"> DPS in the boss fights and on your priority mobs (choose them in Sync to WoW)</label>
+      <span class="meta">One more request per player, so lookups take about twice as long.</span>
+    </div>
+    <p class="meta note">Each number costs about 1.3 Warcraft Logs API points per player. A role with nothing ticked isn't looked up. Boss DPS is the damage done to bosses divided by the time of the whole run, trash included, so it is much lower than the DPS during a boss fight. &quot;Boss and priority damage&quot; gives the real one.</p>
     <div class="row">
       <span class="meta rowLabel">Show</span>
       <label class="toggle" title="Show class colours on the names instead of as dots"><input type="checkbox" id="nameColors"> Coloured names</label>
@@ -515,7 +577,9 @@ function runTable(m) {
       <a class="key" href="${esc(r.url)}" target="_blank" rel="noopener" title="Open this log (${r.metric === "hps" ? "Healing" : "Damage Done"})">+${esc(r.key ?? "?")}</a>
       <span class="stat"><span class="dot ${r.timed ? "timed" : "over"}" aria-hidden="true"></span>${time(r.duration)} ${r.timed ? "timed" : "over time"}</span>
       <span class="stat parse ${pclass(r.percent)}"><span class="dot" aria-hidden="true"></span><b>${num(r.dps)}</b> ${unit(r.metric)}${r.percent != null ? ` · <b>${Math.floor(r.percent)}</b> parse` : ""}</span>
-      ${(r.also || []).map(a => `<span class="stat parse ${pclass(a.percent)}"><span class="dot" aria-hidden="true"></span><b>${num(a.amount)}</b> ${unit(a.metric)}${a.percent != null ? ` · <b>${Math.floor(a.percent)}</b> parse` : ""}</span>`).join("")}
+      ${r.bossFight != null ? `<span class="stat" title="Damage to bosses, per second of boss fight"><b>${num(r.bossFight)}</b> Boss DPS</span>` : ""}
+      ${(r.also || []).filter(a => a.metric !== "bossdps" || r.bossFight == null).map(a => `<span class="stat parse ${pclass(a.percent)}"><span class="dot" aria-hidden="true"></span><b>${num(a.amount)}</b> ${unit(a.metric)}${a.metric === "bossdps" ? " over the whole run" : ""}${a.percent != null ? ` · <b>${Math.floor(a.percent)}</b> parse` : ""}</span>`).join("")}
+      ${r.priority != null ? `<span class="stat" title="Damage to your priority mobs, per second of the whole run${esc((r.mobs || []).slice().sort((a, b) => a[1].localeCompare(b[1])).map(m => `\n${m[1]}: ${(m[2] / 1e6).toFixed(1)}M`).join(""))}"><b>${num(r.priority)}</b> Priority DPS</span>` : ""}
       <span class="stat ${m.specMismatch === 2 ? "specRole" : m.specMismatch === 1 ? "specOther" : ""}">${specText(m, r.spec)}</span>
       <span class="meta">${r.date ? ago(r.date) : ""}</span>
     </div>
@@ -569,24 +633,21 @@ function sortApplications(apps, by) {
     .sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]).map(x => x[3]);
 }
 
-// API points meter: used/total, and a countdown to the hourly reset (ticks every second).
+// Warcraft Logs' two hourly allowances, always both, and a countdown to their reset (ticks every second).
 let resetAt = null;
-function showRate(r) {
-  const box = document.getElementById("rate");
-  box.hidden = !r.limitPerHour;
-  if (!r.limitPerHour) return;
-  // Two hourly meters: all points, and database points (rankings) - the smaller one runs out first.
-  const used = Math.round(r.pointsSpentThisHour || 0), limit = r.limitPerHour;
-  const dbUsed = Math.round(r.databasePointsSpentThisHour || 0), dbLimit = r.databaseLimitPerHour;
-  const frac = Math.min(1, Math.max(used / limit, dbLimit ? dbUsed / dbLimit : 0));
-  document.getElementById("rateText").textContent = dbLimit
-    ? `Lookups ${dbUsed}/${dbLimit}` : `API ${used}/${limit}`;
-  box.title = (dbLimit ? `Warcraft Logs ranking points used this hour: ${dbUsed} of ${dbLimit}. ` : "")
-    + `All API points: ${used} of ${limit}.`
-    + (r.playersLeft != null ? ` About ${r.playersLeft} more players can be looked up before the hour resets.` : "");
-  const meter = document.getElementById("meter");
+function showMeter(id, used, limit) {
+  used = Math.round(used || 0);
+  const frac = limit ? Math.min(1, used / limit) : 0;
+  document.getElementById(id + "Text").textContent = limit ? `${used.toLocaleString()} / ${limit.toLocaleString()}` : "\u2013";
+  const meter = document.getElementById(id + "Meter");
   meter.firstElementChild.style.width = `${Math.round(frac * 100)}%`;
   meter.className = "meter" + (frac >= 0.9 ? " full" : frac >= 0.7 ? " warn" : "");
+}
+function showRate(r) {
+  showMeter("rank", r.databasePointsSpentThisHour, r.databaseLimitPerHour);
+  showMeter("ord", r.pointsSpentThisHour, r.limitPerHour);
+  document.getElementById("rankBox").title = "Used this hour for looking up players and syncing the leaderboards."
+    + (r.playersLeft != null ? ` About ${r.playersLeft.toLocaleString()} more players can be looked up before the hour resets.` : "");
   resetAt = r.pointsResetIn != null ? Date.now() + r.pointsResetIn * 1000 : null;
   tickReset();
 }
@@ -682,6 +743,7 @@ async function refresh() {
   for (const box of document.querySelectorAll("[data-metric]"))
     box.checked = ((s.metrics || {})[box.dataset.mrole] || []).includes(box.dataset.metric);
   document.getElementById("specIcons").checked = showSpecIcons;
+  document.getElementById("priorityOn").checked = !!s.priority;
   const sel = document.getElementById("sortBy");
   if (document.activeElement !== sel) sel.value = s.sortBy || "applied";
   // Players already in your group (negative IDs from the addon) get their own section on top.
@@ -840,6 +902,9 @@ for (const box of document.querySelectorAll("[data-metric]")) box.addEventListen
   await fetch("/api/metrics", { method: "POST", body: JSON.stringify({ metrics }) });
   refresh();
 });
+document.getElementById("priorityOn").addEventListener("change", async e => {
+  await fetch("/api/priority", { method: "POST", body: JSON.stringify({ on: e.target.checked }) });
+});
 document.getElementById("specIcons").addEventListener("change", async e => {
   await fetch("/api/specicons", { method: "POST", body: JSON.stringify({ on: e.target.checked }) });
   refresh();
@@ -940,6 +1005,13 @@ function buildSyncUI(snap) {
       maxSel.appendChild(o);
     }
   }
+  const prio = document.getElementById("sPriority");
+  if (!prio.options.length) {
+    prio.add(new Option("Off", "0"));
+    for (let k = 25; k >= 10; k--) prio.add(new Option(`For +${k} and up`, String(k)));
+    const pick = document.getElementById("sMobDungeon");
+    for (const d of snap.dungeons) pick.add(new Option(d.name, d.id));
+  }
   const dWrap = document.getElementById("sDungeons");
   if (!dWrap.children.length) {
     dWrap.innerHTML = snap.dungeons.map(d =>
@@ -997,9 +1069,82 @@ function readSyncConfig() {
     region: document.getElementById("sRegion").value,
     minKey, maxKey,
     autoEveryHours: Number(document.getElementById("sAuto").value),
+    refreshHours: Number(document.getElementById("sRefresh").value),
+    priorityKey: Number(document.getElementById("sPriority").value),
+    hourShare: Number(document.getElementById("sShare").value),
     dungeons, specs, metrics,
   };
 }
+
+// "Already synced": per dungeon, which keys and specs were read to the end, and when.
+const syncAge = t => { // the clock time matters: a key finished after it isn't in the data
+  const at = new Date(t * 1000), day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const days = Math.round((day(new Date()) - day(at)) / 86400000);
+  const clock = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return days <= 0 ? `today, ${clock}` : days === 1 ? `yesterday, ${clock}` : `${days} days ago`;
+};
+const keyRange = (lo, hi) => hi >= 28 ? `+${lo} and up` : lo === hi ? `+${lo}` : `+${lo} to +${hi}`;
+// [20, 23] -> "+20 and +23"; [20, 21, 22, 25] -> "+20 to +22 and +25"
+const levelList = levels => {
+  const parts = [];
+  for (const k of levels) {
+    const last = parts[parts.length - 1];
+    if (last && last[1] === k - 1) last[1] = k; else parts.push([k, k]);
+  }
+  return parts.map(([lo, hi]) => keyRange(lo, hi)).join(", ").replace(/, ([^,]*)$/, " and $1");
+};
+let historyShown = "";
+function showHistory(snap) {
+  const names = new Map(snap.specs.map(s => [s.key, `${s.spec} ${s.className}`]));
+  const html = snap.dungeons.map(d => {
+    const runs = ((snap.coverage || {})[d.id] || {}).runs || 0;
+    const rows = (snap.history || {})[d.id] || [];
+    const head = `<td>${esc(d.name)}</td><td>${runs ? runs.toLocaleString() : ""}</td>`;
+    if (!rows.length) return `<tr class="first">${head}<td class="none" colspan="3">${runs ? "Synced before PugLogs kept a history" : "Not synced"}</td></tr>`;
+    return rows.map((r, i) => {
+      const missing = snap.specs.filter(s => !r.specs.includes(s.key)).map(s => names.get(s.key));
+      const list = r.specs.map(s => names.get(s));
+      const specs = !missing.length ? "All" : list.length <= 4 ? list.join(", ")
+        : missing.length <= 4 ? `All except ${missing.join(", ")}` : `${list.length} of ${snap.specs.length}`;
+      const exact = [...new Set([r.oldest, r.newest].map(t => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })))].join(" to ");
+      const ages = [...new Set([syncAge(r.newest), syncAge(r.oldest)])].join(" to ");
+      return `<tr class="${i ? "" : "first"}">${i ? "<td></td><td></td>" : head}<td>${keyRange(r.min, r.max)}</td>`
+        + `<td title="${esc(list.join(", "))}">${esc(specs)}</td><td title="${esc(exact)}">${ages}</td></tr>`;
+    }).join("");
+  }).join("");
+  if (html !== historyShown) document.getElementById("sHistory").innerHTML = historyShown = html;
+}
+
+// The priority mobs of the dungeon that's picked, as checkboxes.
+let mobsShown = "";
+let mobsSaving = 0;
+function showMobs(snap) {
+  if (mobsSaving) return; // an older answer would undo the box that was just clicked
+  const id = document.getElementById("sMobDungeon").value;
+  const mobs = (((snap.priority || {}).mobs || {})[id]) || [];
+  const changed = ((snap.priority || {}).changed || []).includes(Number(id));
+  document.getElementById("sMobReset").hidden = !changed;
+  document.getElementById("sMobText").textContent = `${mobs.filter(m => m.on).length} chosen${changed ? ", your own list" : ""}`;
+  const list = document.getElementById("sMobList");
+  const names = id + mobs.map(m => m.name).join("|");
+  if (names !== mobsShown) {
+    list.innerHTML = mobs.map(m => `<label class="toggle"><input type="checkbox" data-mob="${esc(m.name)}"> ${esc(m.name)} <span class="meta">${m.forces}</span></label>`).join("");
+    mobsShown = names;
+  }
+  list.querySelectorAll("[data-mob]").forEach((b, i) => b.checked = mobs[i].on);
+}
+async function saveMobs(names) {
+  const dungeonId = Number(document.getElementById("sMobDungeon").value);
+  mobsSaving++;
+  try {
+    syncMeta = await (await fetch("/api/prioritymobs", { method: "POST", body: JSON.stringify({ dungeonId, names }) })).json();
+  } finally { mobsSaving--; }
+  applySyncSnap(syncMeta);
+}
+document.getElementById("sMobDungeon").addEventListener("change", () => syncMeta && showMobs(syncMeta));
+document.getElementById("sMobReset").addEventListener("click", () => saveMobs(null));
+document.getElementById("sMobList").addEventListener("change", () =>
+  saveMobs([...document.querySelectorAll("[data-mob]")].filter(b => b.checked).map(b => b.dataset.mob)));
 
 function applySyncSnap(snap) {
   const cfg = snap.config;
@@ -1010,6 +1155,9 @@ function applySyncSnap(snap) {
     document.getElementById("sMinKey").value = String(cfg.minKey);
     document.getElementById("sMaxKey").value = String(cfg.maxKey || 28);
     document.getElementById("sAuto").value = String(cfg.autoEveryHours || 0);
+    document.getElementById("sRefresh").value = String(cfg.refreshHours ?? -1);
+    document.getElementById("sPriority").value = String(cfg.priorityKey || 0);
+    document.getElementById("sShare").value = String(cfg.hourShare || 100);
     const dSet = new Set(cfg.dungeons);
     for (const b of document.querySelectorAll("[data-sdung]")) b.checked = dSet.has(Number(b.dataset.sdung));
     const sSet = new Set(cfg.specs);
@@ -1024,14 +1172,26 @@ function applySyncSnap(snap) {
     const info = cov[el.dataset.scov] || { runs: 0, specs: 0 };
     el.textContent = info.runs === 0 ? "(missing)" : info.specs < 10 ? `(${info.runs.toLocaleString()} · partial)` : `(${info.runs.toLocaleString()})`;
   }
+  showHistory(snap);
+  showMobs(snap);
+  const todo = snap.toSync || {};
+  document.getElementById("sToSync").textContent = cfg.refreshHours < 0 || !todo.of ? ""
+    : todo.specs ? `Will read ${levelList(todo.levels || [])}${todo.specs < todo.of ? ` for ${todo.specs.toLocaleString()} of ${todo.of.toLocaleString()} dungeon and spec pairs` : ""}` : "Nothing to read: all of it is already synced";
+  const pr = snap.priority || {};
+  const prBtn = document.getElementById("sPriorityBtn");
+  prBtn.hidden = !cfg.priorityKey || !pr.left;
+  prBtn.disabled = busy;
+  document.getElementById("sPriorityText").textContent = !cfg.priorityKey ? ""
+    : [pr.left ? `${pr.left.toLocaleString()} runs left, about ${pr.hours < 1 ? "an hour or less" : `${Math.ceil(pr.hours)} hours`} on your key` : "",
+       pr.unlinked ? `${pr.unlinked.toLocaleString()} runs need one more sync first` : ""].filter(Boolean).join(" · ") || "Up to date";
   const est = snap.estimate || {};
   const estPrefix = est.measured ? "Measured ~" : "Est. ~";
   const estText = est.estimatedPoints
     ? `${estPrefix}${est.estimatedPoints.toLocaleString()} points` + (est.estimatedHours != null
-      ? (est.fitsInOneHour ? " (fits in 1 hour)" : ` (~${est.estimatedHours} hr on your key, auto-pauses)`) : "")
-    : "Pick at least one dungeon, spec and metric";
+      ? (est.fitsInOneHour ? " (fits in 1 hour)" : `, in about ${est.parts} hourly parts`) : "")
+    : todo.of && !todo.specs ? "" : "Pick at least one dungeon, spec and metric";
   document.getElementById("sEstimate").textContent = estText;
-  document.getElementById("sStartBtn").disabled = busy;
+  document.getElementById("sStartBtn").hidden = busy;
   for (const b of document.querySelectorAll("[data-sync1]")) b.disabled = busy;
   document.getElementById("sStartBtn").textContent = st.hasCheckpoint && !busy ? "Resume Sync" : "Sync Now";
   document.getElementById("sStopBtn").hidden = !busy;
@@ -1050,6 +1210,25 @@ function applySyncSnap(snap) {
     ? ` · Next auto-sync at ${new Date(st.nextAutoAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
     : "";
   document.getElementById("sStatus").textContent = (st.message || lastText) + nextAuto;
+  showSequence(snap.sequence);
+}
+
+// "Hour 2 of about 6": a sync that needs more points than one hour gives.
+function showSequence(seq) {
+  const el = document.getElementById("sSequence");
+  el.hidden = !seq;
+  if (el.hidden) return;
+  const at = new Date(seq.doneAt * 1000), day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const days = Math.round((day(at) - day(new Date())) / 86400000);
+  const when = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const done = days <= 0 ? when : days === 1 ? `tomorrow at ${when}` : `${at.toLocaleDateString([], { weekday: "long" })} at ${when}`;
+  if (seq.parts < 2) {
+    el.textContent = `Done around ${done}.`;
+    return;
+  }
+  el.textContent = `Hour ${seq.part} of about ${seq.parts}`
+    + (seq.pointsLeft != null ? `, about ${seq.pointsLeft.toLocaleString()} points left` : "")
+    + `. Done around ${done}. PugLogs reads a part every hour while it is open. If you close it, it goes on when you open it again.`;
 }
 
 async function refreshSync() {
@@ -1089,7 +1268,12 @@ document.getElementById("sMaxKey").addEventListener("change", () => {
   if (Number(maxSel.value) < Number(minSel.value)) minSel.value = maxSel.value;
   saveSyncConfig();
 });
-document.getElementById("sAuto").addEventListener("change", saveSyncConfig);
+for (const id of ["sAuto", "sRefresh", "sPriority", "sShare"]) document.getElementById(id).addEventListener("change", saveSyncConfig);
+document.getElementById("sPriorityBtn").addEventListener("click", async () => {
+  const snap = await (await fetch("/api/sync/priority", { method: "POST", body: JSON.stringify(readSyncConfig()) })).json();
+  syncMeta = snap;
+  applySyncSnap(snap);
+});
 for (const b of document.querySelectorAll("[data-smetric]")) b.addEventListener("change", saveSyncConfig);
 document.getElementById("sDungAll").addEventListener("click", () => {
   for (const b of document.querySelectorAll("[data-sdung]")) b.checked = true;
@@ -1099,7 +1283,8 @@ document.getElementById("sDungMissing").addEventListener("click", () => {
   const cov = (syncMeta && syncMeta.coverage) || {};
   for (const b of document.querySelectorAll("[data-sdung]")) {
     const info = cov[b.dataset.sdung] || { runs: 0, specs: 0 };
-    b.checked = info.runs === 0 || info.specs < 10;
+    const all = (((syncMeta && syncMeta.history) || {})[b.dataset.sdung] || []).some(r => r.specs.length === syncMeta.specs.length);
+    b.checked = info.runs === 0 || (!all && info.specs < 10);
   }
   saveSyncConfig();
 });

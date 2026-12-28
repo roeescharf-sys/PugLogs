@@ -4,7 +4,8 @@
 -- Group Finder error since Midnight ("attempt to compare a secret number value"). This panel is
 -- PugLogs' own frame: it only reads the applicants and never touches Blizzard's list.
 -- Invite/Decline buttons (on by default; can be turned off in /pl opt).
--- A second tab lists "My players" (Players.lua); that tab can also be opened on its own.
+-- A second tab lists "My players" (Players.lua), a third searches for any player and shows what
+-- is synced; those can also be opened on their own.
 local _, ns = ...
 
 local MAX_ROWS = 18
@@ -28,6 +29,11 @@ local standalone = false -- "My players" opened on its own (from /pl opt)
 local playerRole, playerMark, playerOffset = "all", "all", 0
 local applicantOffset = 0
 local filteredList = {}
+local searchBox, searchButtons
+local searchText, searchWho, searchOffset = "", nil, 0 -- what's typed; the player that's open
+local searchRole -- the role "Load" asks for (nil: the role of their best run)
+local searchFound, searchMore, searchedFor -- results of the last search, and its text
+local MAX_FOUND = 50
 
 local function Settings()
 	PugLogsDB = PugLogsDB or {}
@@ -223,7 +229,7 @@ local function RunText(m)
 			if dungeon and ns.SyncedLogs.dungeons and not ns.SyncedLogs.dungeons[dungeon.wclEncounterID] then
 				return "|cff888888not synced|r"
 			end
-			local rng = ns.SyncedRangeText and ns.SyncedRangeText()
+			local rng = ns.SyncedRangeText and ns.SyncedRangeText(dungeon)
 			return "|cff888888" .. (rng and ("no " .. rng .. " log") or "no synced log") .. "|r"
 		end
 		return "|cff888888not loaded|r"
@@ -288,16 +294,35 @@ local function CreateRow(index)
 	row.logs:SetText("Logs")
 	row.logs:SetScript("OnClick", function(self)
 		if self.fullName and ns.ShowLogsFor then
-			ns.ShowLogsFor(self.fullName)
+			ns.ShowLogsFor(self.fullName, nil, self.dungeon)
 		end
 	end)
 	row.logs:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Check logs")
-		GameTooltip:AddLine("Opens a copyable Warcraft Logs link for this player in your dungeon.", 1, 1, 1, true)
+		GameTooltip:AddLine("Opens a copyable Warcraft Logs link for this player in " .. (self.dungeon and self.dungeon.name or "your dungeon") .. ".", 1, 1, 1, true)
 		GameTooltip:Show()
 	end)
 	row.logs:SetScript("OnLeave", GameTooltip_Hide)
+
+	-- Search tab: ask the PugLogs app for this player in this dungeon (live lookups).
+	row.load = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+	row.load:SetSize(46, 18)
+	row.load:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+	row.load:SetText("Load")
+	row.load:SetScript("OnClick", function(self)
+		if self.target then
+			ns.OpenPasteBox(self.target)
+		end
+	end)
+	row.load:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText("Load from Warcraft Logs")
+		GameTooltip:AddLine("Asks the PugLogs app to look this player up in this dungeon, then you paste the result.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	row.load:SetScript("OnLeave", GameTooltip_Hide)
+	row.load:Hide()
 
 	-- Invite / decline from the panel (unless turned off in /pl opt).
 	row.invite = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
@@ -322,7 +347,9 @@ local function CreateRow(index)
 	end)
 
 	row:SetScript("OnClick", function(self)
-		if self.savedKey then -- My players: edit
+		if self.click then -- Search tab
+			self.click()
+		elseif self.savedKey then -- My players: edit
 			local saved = ns.AllSavedPlayers()[self.savedKey]
 			if saved then
 				ns.OpenPlayerDialog(saved.name, saved.realm, saved)
@@ -330,6 +357,12 @@ local function CreateRow(index)
 		end
 	end)
 	row:SetScript("OnEnter", function(self)
+		if self.tip then -- Search tab
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			self.tip(GameTooltip)
+			GameTooltip:Show()
+			return
+		end
 		if self.savedKey then
 			local saved = ns.AllSavedPlayers()[self.savedKey]
 			if saved then
@@ -368,6 +401,17 @@ local function CreateRow(index)
 	return row
 end
 
+-- The row for this place in the list, without what another tab left on it.
+local function TakeRow(index)
+	local row = rows[index] or CreateRow(index)
+	rows[index] = row
+	row.savedKey, row.applicantID, row.tip, row.click = nil, nil, nil, nil
+	row.logs.dungeon = nil
+	row.name:SetWidth(112)
+	row.load:Hide()
+	return row
+end
+
 -- "My players" tab: saved players, filtered by role and mark, best marks first.
 local function RefreshPlayers()
 	local list = {}
@@ -392,8 +436,7 @@ local function RefreshPlayers()
 	local index = 0
 	for i = playerOffset + 1, math.min(#list, playerOffset + MAX_ROWS) do
 		index = index + 1
-		local saved, row = list[i].saved, rows[index] or CreateRow(index)
-		rows[index] = row
+		local saved, row = list[i].saved, TakeRow(index)
 		row.savedKey, row.applicantID = list[i].key, nil
 		row.role:SetText(RoleText(saved.role))
 		row.name:SetText(("%s |c%s%s|r"):format(ns.MarkText(saved.mark), ClassColor(saved.class), saved.name))
@@ -421,6 +464,194 @@ local function RefreshPlayers()
 		or ("%d shown of %d%s - click a player to edit"):format(#list, total, #list > MAX_ROWS and ", scroll for more" or ""))
 end
 
+-- Search tab: any player in your synced data or saved lookups, and what is synced ----------
+
+local function Ago(at)
+	local days = at and math.floor((time() - at) / 86400)
+	return not days and "?" or days <= 0 and "today" or days == 1 and "yesterday" or days .. " days ago"
+end
+
+-- "bob-tarren-mill" -> "Bob", "Tarren Mill"
+local function DisplayName(who)
+	local name, realm = who:match("^([^-]+)%-(.*)$")
+	realm = (realm or ""):gsub("%-", " "):gsub("^[a-z]", string.upper):gsub(" [a-z]", string.upper)
+	return ns.ProperName(name or who), realm
+end
+
+local function OpenFound(who)
+	searchWho, searchRole, searchOffset = who, nil, 0
+	if searchBox then
+		searchBox:ClearFocus()
+	end
+	ns.OnPanelChanged()
+end
+
+-- What is synced, one row per dungeon.
+local function OverviewItems()
+	local items, newest = {}, ns.SyncedLogs and ns.SyncedLogs.syncedAt
+	for _, o in ipairs(ns.SyncedOverview()) do
+		local text
+		local top = o.ranges[1]
+		if not o.has and not top then
+			text = "|cff888888not synced|r"
+		elseif not top then -- synced before PugLogs kept a history
+			text = ("%s  |cff888888%s|r"):format(ns.SyncedRangeText(o.dungeon) or "all keys", Ago(newest))
+		else
+			text = ("|cffffffff%s|r  %d spec%s  |cff888888%s%s|r"):format(top.text, top.specs, top.specs == 1 and "" or "s",
+				Ago(top.oldest), #o.ranges > 1 and "  + more" or "")
+		end
+		items[#items + 1] = { name = o.dungeon.name, run = text, tip = function(tooltip)
+			tooltip:SetText(o.dungeon.name)
+			if #o.ranges == 0 then
+				tooltip:AddLine(o.has and "Synced before PugLogs kept track per spec. The next sync fills this in."
+					or "Sync this dungeon in the PugLogs app, then type /reload.", 1, 1, 1, true)
+			end
+			for _, range in ipairs(o.ranges) do
+				local when = Ago(range.oldest)
+				if Ago(range.newest) ~= when then
+					when = when .. " to " .. Ago(range.newest)
+				end
+				tooltip:AddDoubleLine(("%s: %d spec%s"):format(range.text, range.specs, range.specs == 1 and "" or "s"), when, 1, 1, 1, 0.6, 0.6, 0.6)
+				if range.specs <= 8 then
+					tooltip:AddLine(table.concat(range.names, ", "), 0.6, 0.6, 0.6, true)
+				end
+			end
+		end }
+	end
+	return items, ns.HasSyncedLogs() and "Synced from Warcraft Logs. Type a name to find a player."
+		or "Nothing synced yet. Type Name-Realm to look a player up."
+end
+
+-- Everything known about one player.
+local function PlayerItems(who)
+	local name, realm = DisplayName(who)
+	local fullName = name .. "-" .. who:match("%-(.*)$")
+	local runs, best = ns.PlayerRuns(who), nil
+	local any = false
+	for _, run in ipairs(runs) do
+		local e = run.entry
+		if e and not e.none and (e.key or 0) > 0 then
+			any = true
+			if run.role and (not best or e.key > best.key) then
+				best = { key = e.key, role = run.role }
+			end
+		end
+	end
+	local role = searchRole or (best and best.role) or "DAMAGER"
+	local saved = ns.GetSavedPlayer and ns.GetSavedPlayer(fullName)
+	local items = { { name = ("%s|cffffd100%s|r - %s"):format(saved and (ns.MarkText(saved.mark) .. " ") or "", name, realm),
+		run = "|cff888888click: back|r",
+		tip = function(tooltip)
+			tooltip:SetText(name .. " - " .. realm)
+			if ns.AddSavedPlayerLines then
+				ns.AddSavedPlayerLines(tooltip, fullName)
+			end
+			tooltip:AddLine("Click to go back to the list.", 0.6, 0.6, 0.6)
+		end,
+		click = function()
+			searchWho, searchOffset = nil, 0
+			ns.OnPanelChanged()
+		end } }
+	for _, run in ipairs(runs) do
+		items[#items + 1] = {
+			role = run.role, name = run.dungeon.name,
+			run = run.entry and RunText({ entry = run.entry }) or "|cff666666-|r",
+			logs = fullName, dungeon = run.dungeon,
+			target = ns.LiveEnabled() and { fullName = fullName, dungeon = run.dungeon, role = searchRole or run.role or role } or nil,
+			tip = function(tooltip)
+				tooltip:SetText(name .. " - " .. run.dungeon.name)
+				ns.AddRunTooltip(tooltip, run.entry, run.dungeon)
+			end,
+		}
+	end
+	return items, any and "Hover a dungeon for the full run."
+		or (ns.LiveEnabled() and "No runs saved. Click Load next to a dungeon." or "No runs in your synced data."), role
+end
+
+-- Players whose name starts with what's typed.
+local function FoundItems()
+	if searchedFor ~= searchText then
+		searchFound, searchMore = ns.SearchPlayers(searchText, MAX_FOUND)
+		searchedFor = searchText
+	end
+	local items, exact = {}, false
+	for _, p in ipairs(searchFound) do
+		local name, realm = DisplayName(p.who)
+		exact = exact or p.exact
+		items[#items + 1] = {
+			role = p.role, name = ("|cffffffff%s|r - %s"):format(name, realm),
+			run = p.key and ("%s+%d|r %s"):format(p.timed and "|cff4ec36a" or "|cffe0624f", p.key, p.spec or "") or "|cff888888no logs|r",
+			tip = function(tooltip)
+				tooltip:SetText(name .. " - " .. realm)
+				tooltip:AddLine("Click for their runs in every dungeon.", 1, 1, 1)
+			end,
+			click = function() OpenFound(p.who) end,
+		}
+	end
+	local typedName, typedRealm = searchText:match("^%s*([^%s-]+)%s*%-?%s*(.-)%s*$")
+	if typedName and #typedName >= 2 and not exact then
+		-- Not in the data: their page can still be opened, and looked up with the app.
+		local _, realm = ns.SplitNameRealm(typedName, typedRealm)
+		local who = ns.ProperName(typedName):gsub("[A-Z]", string.lower) .. "-" .. ns.GetRealmSlug(realm)
+		local name, shownRealm = DisplayName(who)
+		items[#items + 1] = {
+			name = ("%s - %s"):format(name, shownRealm), run = "|cff888888not in your data|r",
+			tip = function(tooltip)
+				tooltip:SetText(name .. " - " .. shownRealm)
+				tooltip:AddLine("Click for links to their logs" .. (ns.LiveEnabled() and ", or to look them up with the PugLogs app." or "."), 1, 1, 1, true)
+			end,
+			click = function() OpenFound(who) end,
+		}
+	end
+	local footerText = #searchFound == 0 and "No one by that name in your data. Add -Realm for another realm."
+		or ("%d player%s%s - click one"):format(#searchFound, #searchFound == 1 and "" or "s", searchMore and " (there are more: type more letters)" or "")
+	return items, footerText
+end
+
+local function RefreshSearch()
+	local items, text, role
+	if not ns.SearchPlayers then
+		items, text = {}, "Type /reload to use the search."
+	elseif searchWho then
+		items, text, role = PlayerItems(searchWho)
+	elseif #strtrim(searchText) >= 2 then
+		items, text = FoundItems()
+	else
+		items, text = OverviewItems()
+	end
+	for _, b in ipairs(searchButtons) do
+		b:SetShown(role ~= nil and ns.LiveEnabled())
+		b:SetEnabled(b.role ~= role)
+	end
+	searchOffset = math.max(0, math.min(searchOffset, #items - MAX_ROWS))
+	local index = 0
+	for i = searchOffset + 1, math.min(#items, searchOffset + MAX_ROWS) do
+		index = index + 1
+		local item, row = items[i], TakeRow(index)
+		row.role:SetText(item.role and RoleText(item.role) or "")
+		row.name:SetWidth(208)
+		row.name:SetText(item.name)
+		row.ilvl:SetText("")
+		row.score:SetText("")
+		row.run:SetText(item.run)
+		row.run:SetWidth(item.logs and 94 or 176)
+		row.run:SetWordWrap(false)
+		row.run:SetJustifyH("LEFT")
+		row.tip, row.click = item.tip, item.click
+		row.logs.fullName, row.logs.dungeon = item.logs, item.dungeon
+		row.logs:SetShown(item.logs ~= nil)
+		row.load.target = item.target
+		row.load:SetShown(item.target ~= nil)
+		row.invite:Hide()
+		row.decline:Hide()
+		row:Show()
+	end
+	for i = index + 1, #rows do
+		rows[i]:Hide()
+	end
+	footer:SetText(text .. (#items > MAX_ROWS and " (scroll for more)" or ""))
+end
+
 local function Refresh()
 	refreshPending = false
 	if not panel or not panel:IsShown() then
@@ -428,10 +659,16 @@ local function Refresh()
 	end
 	local settings = Settings()
 	local players = settings.panelTab == "players"
-	tabs.applicants:SetEnabled(players)
-	tabs.players:SetEnabled(not players)
+	local search = settings.panelTab == "search"
+	for key, tab in pairs(tabs) do
+		tab:SetEnabled(key ~= settings.panelTab)
+	end
+	searchBox:SetShown(search)
+	for _, b in ipairs(searchButtons) do
+		b:SetShown(false) -- RefreshSearch shows them for an open player
+	end
 	for _, b in ipairs(sortButtons) do
-		b:SetShown(not players)
+		b:SetShown(not players and not search)
 		b:SetEnabled(b.key ~= settings.panelSort)
 	end
 	for _, b in ipairs(playerButtons) do
@@ -440,6 +677,9 @@ local function Refresh()
 	end
 	if players then
 		RefreshPlayers()
+		return
+	elseif search then
+		RefreshSearch()
 		return
 	end
 	local list, filtered, avoided, newFilteredList = CollectApplications()
@@ -459,8 +699,7 @@ local function Refresh()
 		index = index + 1
 		local item = allMembers[i]
 		local app, m, n = item.app, item.member, item.num
-		local row = rows[index] or CreateRow(index)
-		rows[index] = row
+		local row = TakeRow(index)
 		row.applicantID, row.memberIdx, row.fullName, row.comment, row.mainScore, row.mainPrev, row.savedKey =
 			app.id, m.idx, m.name, app.comment, m.mainScore, m.mainPrev, nil
 		row.role:SetText(RoleText(m.role))
@@ -597,29 +836,44 @@ local function CreatePanel()
 	})
 	panel:Hide()
 
-	-- Tabs: Applicants | My players (the selected one is greyed out, like the sort buttons).
+	-- Tabs: Applicants | My players | Search (the selected one is greyed out, like the sort buttons).
 	tabs = {}
-	for i, t in ipairs({ { "applicants", "Applicants" }, { "players", "My players" } }) do
+	for i, t in ipairs({ { "applicants", "Applicants" }, { "players", "My players" }, { "search", "Search" } }) do
 		local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
 		b:SetSize(96, 20)
 		b:SetText(t[2])
 		b:SetPoint("TOPLEFT", panel, "TOPLEFT", 10 + (i - 1) * 100, -6)
 		b:SetScript("OnClick", function()
 			Settings().panelTab = t[1]
-			applicantOffset, playerOffset = 0, 0
+			applicantOffset, playerOffset, searchOffset = 0, 0, 0
 			ns.OnPanelChanged()
 		end)
 		tabs[t[1]] = b
 	end
-	local hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-	hint:SetPoint("LEFT", tabs.players, "RIGHT", 8, 0)
-	hint:SetText("(drag to move)")
+	local mobs = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+	mobs:SetSize(70, 20)
+	mobs:SetText("Mobs")
+	mobs:SetPoint("LEFT", tabs.search, "RIGHT", 14, 0)
+	mobs:SetScript("OnClick", function(self)
+		GameTooltip:Hide()
+		ns.OpenMobMenu(self)
+	end)
+	mobs:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Damage to single mobs")
+		GameTooltip:AddLine("Choose the mobs you want to see in a player's tooltip. The PugLogs app decides which mobs you can choose from.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	mobs:SetScript("OnLeave", GameTooltip_Hide)
 
 	local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
 	close:SetPoint("TOPRIGHT", 0, 0)
 	close:SetScript("OnClick", function()
 		if standalone then -- closing My players opened from /pl opt
 			standalone = false
+			if Settings().panelTab == "search" then
+				Settings().panelTab = "applicants" -- your next listing starts with its applicants
+			end
 			UpdateShown()
 			return
 		end
@@ -676,10 +930,70 @@ local function CreatePanel()
 		playerButtons[#playerButtons + 1] = b
 		prev = b
 	end
+	-- Search: a box for the name, then the role to look a player up as.
+	searchBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+	searchBox:SetSize(216, 18)
+	searchBox:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -29)
+	searchBox:SetAutoFocus(false)
+	searchBox:SetMaxLetters(60)
+	searchBox:SetScript("OnTextChanged", function(self, userInput)
+		if not userInput then
+			return
+		end
+		searchText, searchWho, searchOffset = self:GetText() or "", nil, 0
+		local typed = searchText
+		C_Timer.After(0.25, function() -- not on every letter
+			if typed == searchText then
+				ns.OnPanelChanged()
+			end
+		end)
+	end)
+	searchBox:SetScript("OnEnterPressed", function(self)
+		self:ClearFocus()
+		if #strtrim(searchText) >= 2 and not searchWho then
+			local items = FoundItems()
+			if items[1] and (#items == 1 or (searchFound[1] and searchFound[1].exact and not (searchFound[2] and searchFound[2].exact))) then
+				items[1].click()
+			end
+		end
+	end)
+	searchBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	searchBox:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Find a player")
+		GameTooltip:AddLine("Type a name, or Name-Realm. The start of a name is enough.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	searchBox:SetScript("OnLeave", GameTooltip_Hide)
+	searchBox:Hide()
+	searchButtons, prev = {}, nil
+	for i = 2, #PLAYER_ROLES do
+		local choice = PLAYER_ROLES[i]
+		local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+		b:SetText(choice.label)
+		b:SetSize(b:GetFontString():GetStringWidth() + 16, 18)
+		b.role = choice.key
+		b:SetPoint("TOPLEFT", prev or searchBox, "TOPRIGHT", prev and 4 or 14, prev and 0 or 1)
+		b:SetScript("OnClick", function()
+			searchRole = choice.key
+			ns.OnPanelChanged()
+		end)
+		b:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText("Load their runs as " .. choice.label)
+			GameTooltip:Show()
+		end)
+		b:SetScript("OnLeave", GameTooltip_Hide)
+		b:Hide()
+		searchButtons[#searchButtons + 1] = b
+		prev = b
+	end
 	panel:EnableMouseWheel(true)
 	panel:SetScript("OnMouseWheel", function(_, delta)
 		if Settings().panelTab == "players" then
 			playerOffset = math.max(0, playerOffset - delta * 3)
+		elseif Settings().panelTab == "search" then
+			searchOffset = math.max(0, searchOffset - delta * 3)
 		else
 			applicantOffset = math.max(0, applicantOffset - delta * 3)
 		end
@@ -752,6 +1066,27 @@ end
 -- Opens the panel on its "My players" tab, also without the Group Finder (/pl opt button).
 function ns.OpenMyPlayers()
 	ns.OpenPanel("players")
+end
+
+-- Opens the Search tab (/pl find, the right-click menu). A full Name-Realm opens that player.
+function ns.OpenSearch(text)
+	text = strtrim(text or "")
+	searchText, searchWho, searchOffset, searchRole = text, nil, 0, nil
+	ns.OpenPanel("search")
+	if not panel then
+		return
+	end
+	searchBox:SetText(text)
+	if text:find("-", 1, true) then
+		local items = FoundItems()
+		if searchFound[1] and searchFound[1].exact and #searchFound == 1 or #searchFound == 0 then
+			if items[1] then
+				items[1].click()
+			end
+		end
+	elseif text == "" then
+		searchBox:SetFocus()
+	end
 end
 
 function ns.ResetPanelPosition()

@@ -16,6 +16,10 @@
 --            [,metric3,amount3,percent3]   (fields 22-24: a third number, e.g. Boss DPS)
 --            [,overKey,overSeconds,overAmount,overPercent,overReason]   (fields 25-29: their highest
 --            run was over time, above the run shown; amount/percent empty when it has no log)
+--            [,DPS,DPS2,DPS3]   (fields 30-32: a one-boss raid's best kill)
+--            [,priority]   (field 33: damage per second to the big trash enemies in that run)
+--            [,bossfight]   (field 34: damage to bosses per second of boss fight)
+--            [,mobs]        (field 35: "252053=18512 ...": damage to each chosen mob, in thousands)
 --   "!keep,7" = keep these results for 7 days (the app's "Keep lookups for" setting)
 -- Pasted results are kept per dungeon (PugLogsDB.liveSaved), so a player who applies again
 -- still shows their run without a new paste.
@@ -38,6 +42,19 @@ local pasteFrame
 
 local function Num(text)
 	return tonumber(text)
+end
+
+-- "252053=18512:91,..." -> { [252053] = { amount = 18512000, percent = 91 } }
+local function ParseMobs(text, separator)
+	local mobs
+	for part in text:gmatch("[^" .. separator .. "]+") do
+		local id, amount, percent = part:match("^(%d+)=(%d+):?(%d*)$")
+		if id then
+			mobs = mobs or {}
+			mobs[tonumber(id)] = { amount = tonumber(amount) * 1000, percent = tonumber(percent) }
+		end
+	end
+	return mobs
 end
 
 local function Parse(text)
@@ -99,6 +116,9 @@ local function Parse(text)
 				lookedUpAt = Num(f[15]),
 				also = f[16] and f[16] ~= "" and { hps = f[16] == "hps", boss = f[16] == "bossdps", amount = Num(f[17]), percent = Num(f[18]), raidAmount = Num(f[31]) } or nil,
 				also2 = f[22] and f[22] ~= "" and { hps = f[22] == "hps", boss = f[22] == "bossdps", amount = Num(f[23]), percent = Num(f[24]), raidAmount = Num(f[32]) } or nil,
+				prio = Num(f[33]) and { amount = Num(f[33]) } or nil, -- damage to priority targets
+				bossFight = Num(f[34]) and { amount = Num(f[34]) } or nil, -- DPS in the boss fights
+				mobs = f[35] and ParseMobs(f[35], " ") or nil, -- total damage to each chosen mob
 				raidAmount = Num(f[30]), -- one-boss raid: DPS or HPS of the best kill (older apps: nil)
 			}
 			if topKey then -- key/seconds/timed become the highest run, log* the best logged one
@@ -264,7 +284,12 @@ local function OnPasted(editBox)
 		return
 	end
 	loadedRequest = data.request
+	local searched = ns.searchTarget
 	pasteFrame:Hide()
+	if searched then
+		ns.Print(("Loaded %s for %s."):format((ns.SplitNameRealm(searched.fullName)), searched.dungeon.name))
+		return
+	end
 	ns.Print(("Loaded %d player(s) for %s%s. Hover over applicants to see their run."):format(
 		data.count, data.dungeon ~= "" and data.dungeon or "?", data.keyLevel > 0 and (" +" .. data.keyLevel) or ""))
 	if (data.pending or 0) > 0 then
@@ -292,6 +317,10 @@ local function CreatePasteFrame()
 		if readyTimer then
 			readyTimer:Cancel()
 			readyTimer = nil
+		end
+		if ns.searchTarget then
+			ns.searchTarget = nil
+			ns.EndSearchRequest()
 		end
 	end)
 
@@ -329,7 +358,10 @@ local function CreatePasteFrame()
 	return frame
 end
 
-function ns.OpenPasteBox()
+-- search: { fullName, dungeon, role } = ask about this one player (the panel's Search tab) instead of
+-- your applicants. (As a button's click handler it gets the button.)
+function ns.OpenPasteBox(search)
+	search = type(search) == "table" and type(search.fullName) == "string" and search.dungeon and search or nil
 	if not ns.LiveEnabled() then
 		ns.Print("Live lookups with the PugLogs app are off - turn them on in /pl opt.")
 		return
@@ -339,6 +371,10 @@ function ns.OpenPasteBox()
 	pasteFrame.editBox:SetText("")
 	ready = false
 	retries = 0
+	if search or ns.searchTarget then
+		ns.lastPasteRequest = nil -- another question than last time: that answer doesn't count
+	end
+	ns.searchTarget = search
 	-- Reopened while its last request is still on its way: that answer still counts.
 	local last = ns.lastPasteRequest and ns.pasteRequests[ns.lastPasteRequest]
 	openedAt = (last and GetTime() - last < 10 and ns.lastPasteRequest ~= loadedRequest) and last or GetTime()
@@ -557,11 +593,138 @@ local function AddRunLines(tooltip, entry, liveRun)
 	tooltip:AddDoubleLine(left, ("|cff%s%s %s (%d)|r"):format(PercentColor(entry.percent), FormatNumber(entry.dps),
 		ns.MetricName(entry), math.floor(entry.percent or 0)), 1, 1, 1, 1, 1, 1)
 	for _, also in ipairs({ entry.also or false, entry.also2 or false }) do
-		if also and also.amount then
-			tooltip:AddDoubleLine(" ", ("|cff%s%s %s (%d)|r"):format(PercentColor(also.percent),
+		-- Warcraft Logs' Boss DPS counts the time of the trash too; the real one replaces it.
+		if also and also.amount and not (also.boss and entry.bossFight) then
+			tooltip:AddDoubleLine(also.boss and "|cff999999over the whole run|r" or " ", ("|cff%s%s %s (%d)|r"):format(PercentColor(also.percent),
 				FormatNumber(also.amount), ns.MetricName(also), math.floor(also.percent or 0)), 1, 1, 1, 1, 1, 1)
 		end
 	end
+	if entry.bossFight and entry.bossFight.amount then
+		tooltip:AddDoubleLine("|cff999999in the boss fights|r", ("|cff%s%s Boss DPS%s|r"):format(PercentColor(entry.bossFight.percent),
+			FormatNumber(entry.bossFight.amount), entry.bossFight.percent and (" (%d)"):format(entry.bossFight.percent) or ""), 1, 1, 1, 1, 1, 1)
+	end
+	if entry.prio and entry.prio.amount then
+		local share = ns.PriorityShare(entry)
+		tooltip:AddDoubleLine(share and ("|cff999999%d%% of their damage|r"):format(share) or " ",
+			("|cff%s%s Priority DPS%s|r"):format(PercentColor(entry.prio.percent), FormatNumber(entry.prio.amount),
+				entry.prio.percent and (" (%d)"):format(entry.prio.percent) or ""), 1, 1, 1, 1, 1, 1)
+	end
+	if ns.AddMobLines then
+		ns.AddMobLines(tooltip, entry)
+	end
+end
+
+-- Damage to single mobs ----------------------------------------------------------------
+-- The app gets the damage to the mobs ticked there. Which of them the tooltips show one by one is
+-- chosen here, in the Mobs menu: PugLogsDB.mobs = { [NPC ID] = true }.
+
+local function ByName(ids, names)
+	table.sort(ids, function(a, b) return names[a]:lower() < names[b]:lower() end)
+	return ids
+end
+
+-- The mobs of a dungeon that can be chosen, by name: those the app synced, or all of them for
+-- people who only look players up live. The second result says whether they were synced.
+function ns.DungeonMobs(encID)
+	local names, ids = ns.Mobs and ns.Mobs[encID] or {}, {}
+	local synced = ns.SyncedLogs and ns.SyncedLogs.mobs and (";" .. ns.SyncedLogs.mobs .. ";"):match(";" .. encID .. ":([^;]*);")
+	if synced then
+		for id in synced:gmatch("%d+") do
+			if names[tonumber(id)] then
+				ids[#ids + 1] = tonumber(id)
+			end
+		end
+	else
+		for id in pairs(names) do
+			ids[#ids + 1] = id
+		end
+	end
+	return ByName(ids, names), synced and true or false
+end
+
+function ns.IsMobShown(id)
+	return (PugLogsDB.mobs and PugLogsDB.mobs[id]) or false
+end
+
+function ns.ToggleMob(id)
+	PugLogsDB.mobs = PugLogsDB.mobs or {}
+	PugLogsDB.mobs[id] = not PugLogsDB.mobs[id] or nil
+end
+
+function ns.AddMobLines(tooltip, entry)
+	if not (entry.mobs or entry.fetched) or not (PugLogsDB.mobs and next(PugLogsDB.mobs)) then
+		return
+	end
+	local names, ids = {}, {}
+	for encID, mobs in pairs(ns.Mobs or {}) do
+		for id, name in pairs(mobs) do
+			if PugLogsDB.mobs[id] and (entry.mobs and entry.mobs[id] or entry.encID == encID) then
+				names[id] = name
+			end
+		end
+	end
+	if entry.encID then -- synced: a mob the app didn't get says nothing about the player
+		local synced = {}
+		for _, id in ipairs((ns.DungeonMobs(entry.encID))) do
+			synced[id] = true
+		end
+		for id in pairs(names) do
+			names[id] = synced[id] and names[id] or nil
+		end
+	end
+	for id in pairs(names) do
+		ids[#ids + 1] = id
+	end
+	for _, id in ipairs(ByName(ids, names)) do
+		local mob = entry.mobs and entry.mobs[id]
+		tooltip:AddDoubleLine("|cffffd100" .. names[id] .. "|r", mob and mob.amount > 0
+			and ("|cff%s%s%s|r"):format(PercentColor(mob.percent), mob.amount >= 1e6 and ("%.1fM"):format(mob.amount / 1e6) or FormatNumber(mob.amount), mob.percent and (" (%d)"):format(mob.percent) or "")
+			or "|cff888888no damage|r", 1, 1, 1, 1, 1, 1)
+	end
+end
+
+-- The menu: the dungeon you're doing first, the others in submenus. It stays open while you tick.
+function ns.OpenMobMenu(owner)
+	if not ns.Mobs then
+		ns.Print("The Mobs menu needs a full restart of WoW after updating PugLogs.")
+		return
+	end
+	local current = ns.GetGroupDungeon()
+	MenuUtil.CreateContextMenu(owner or UIParent, function(_, root)
+		local function Add(menu, encID)
+			for _, id in ipairs((ns.DungeonMobs(encID))) do
+				menu:CreateCheckbox(ns.Mobs[encID][id], ns.IsMobShown, ns.ToggleMob, id)
+			end
+		end
+		if current and ns.Mobs[current.wclEncounterID] then
+			root:CreateTitle("Show damage to - " .. current.name)
+			Add(root, current.wclEncounterID)
+			root:CreateDivider()
+			root:CreateTitle("Other dungeons")
+		else
+			current = nil
+			root:CreateTitle("Show damage to")
+		end
+		for _, dungeon in ipairs(ns.Season.dungeons) do
+			if dungeon ~= current and ns.Mobs[dungeon.wclEncounterID] then
+				Add(root:CreateButton(dungeon.name), dungeon.wclEncounterID)
+			end
+		end
+	end)
+end
+
+-- How much of a run's damage went to priority targets, in percent (nil without its overall damage).
+function ns.PriorityShare(entry)
+	local total
+	for _, t in ipairs({ { hps = entry.hps, boss = entry.boss, amount = entry.dps }, entry.also or {}, entry.also2 or {} }) do
+		if t.amount and not t.hps and not t.boss then
+			total = total or t.amount
+		end
+	end
+	if not (total and total > 0 and entry.prio and entry.prio.amount) then
+		return nil
+	end
+	return math.min(100, math.floor(100 * entry.prio.amount / total + 0.5))
 end
 
 local function AddSpecLine(entry, applicantID, memberIdx)
@@ -616,16 +779,20 @@ function ns.RememberResults(data)
 end
 
 -- Synced leaderboard data (Data/SyncedLogs.lua) ------------------------------------
--- Parsed lazily per dungeon so WoW stays fast and never hits Lua 5.1's constant limit.
-local syncedCache = {}
+-- One long text per dungeon, a line per player and role ("name-realm|D|21|1|..."). A player's
+-- lines are found by searching the text: the full data is about 84,000 lines, and turning all of
+-- it into tables takes WoW a lot of memory and a visible stutter.
+local syncedCache = {} -- encounter ID -> "name-realm" -> { roleCode = entry }, or false: not in there
 local syncedSource
+local syncedHistory -- encounter ID -> list of { spec = "MAGE:Frost", specName =, min =, max =, at = }
 local ROLE_TO_CODE = { TANK = "T", HEALER = "H", DAMAGER = "D" }
+local CODE_TO_ROLE = { T = "TANK", H = "HEALER", D = "DAMAGER" }
 
 local function ParseMetricExtra(token)
 	if not token or token == "" then
 		return nil
 	end
-	local metric, amt, pct = token:match("^([^:]+):([^:]+):([^:]+)$")
+	local metric, amt, pct = token:match("^([^:]+):([^:]+):([^:]*)$")
 	if not metric then
 		return nil
 	end
@@ -637,71 +804,128 @@ local function ParseMetricExtra(token)
 	}
 end
 
-local function ParseSyncedDungeon(encID)
-	local src = ns.SyncedLogs
-	if src ~= syncedSource then
-		syncedCache = {}
-		syncedSource = src
+local function CheckSyncedSource()
+	if ns.SyncedLogs ~= syncedSource then
+		syncedSource = ns.SyncedLogs
+		syncedCache, syncedHistory = {}, nil
 	end
-	if not (src and src.dungeons and src.dungeons[encID]) then
-		return nil
-	end
-	local bucket = syncedCache[encID]
-	if bucket then
-		return bucket
-	end
-	bucket = {}
-	local raw = src.dungeons[encID]
-	for line in raw:gmatch("[^\r\n]+") do
-		local f = { strsplit("|", line) }
-		local who, roleCode = f[1], f[2]
-		if who and who ~= "" and roleCode then
-			local runTime = Num(f[9])
-			local timed = f[4] == "1"
-			local dateText = runTime and runTime > 0 and date("%d %b %Y", runTime):gsub("^0", "") or nil
-			local reason = (timed and "highest timed" or "highest run") .. (dateText and (" - " .. dateText) or "")
-			local metric = f[10] or "dps"
-			local entry = {
-				key = Num(f[3]) or 0,
-				timed = timed,
-				seconds = Num(f[5]),
-				dps = Num(f[6]),
-				percent = Num(f[7]),
-				runSpec = f[8],
-				hps = metric == "hps",
-				boss = metric == "bossdps",
-				reason = reason,
-				lookedUpAt = src.syncedAt,
-				also = ParseMetricExtra(f[11]),
-				also2 = ParseMetricExtra(f[12]),
-				synced = true,
-			}
-			local roles = bucket[who]
-			if not roles then
-				roles = {}
-				bucket[who] = roles
+end
+
+-- What was synced: every key range of every spec, with its time. {} for data synced before
+-- PugLogs kept a history.
+local function SyncedHistory(encID)
+	CheckSyncedSource()
+	if not syncedHistory then
+		syncedHistory = {}
+		for line in ((ns.SyncedLogs and ns.SyncedLogs.history) or ""):gmatch("[^\r\n]+") do
+			local enc, spec, low, high, at = strsplit("|", line)
+			enc, low, high, at = Num(enc), Num(low), Num(high), Num(at)
+			if enc and low and high and at then
+				syncedHistory[enc] = syncedHistory[enc] or {}
+				table.insert(syncedHistory[enc], { spec = spec, specName = spec:match(":(.+)$"), min = low, max = high, at = at })
 			end
-			roles[roleCode] = entry
 		end
 	end
-	syncedCache[encID] = bucket
-	return bucket
+	return syncedHistory[encID] or {}
+end
+
+-- When the list a run came from was synced. Two classes can share a spec name ("Frost"): the older one.
+local function SyncedAt(encID, specName, key)
+	local at
+	for _, h in ipairs(SyncedHistory(encID)) do
+		if h.specName == specName and key >= h.min and key <= h.max then
+			at = at and math.min(at, h.at) or h.at
+		end
+	end
+	return at or ns.SyncedLogs.syncedAt
+end
+
+local function ParseSyncedLine(encID, line)
+	local f = { strsplit("|", line) }
+	local who, roleCode = f[1], f[2]
+	if not (who and who ~= "" and roleCode) then
+		return nil
+	end
+	local runTime = Num(f[9])
+	local timed = f[4] == "1"
+	local dateText = runTime and runTime > 0 and date("%d %b %Y", runTime):gsub("^0", "") or nil
+	local metric = f[10] or "dps"
+	local key = Num(f[3]) or 0
+	return who, roleCode, {
+		key = key,
+		timed = timed,
+		seconds = Num(f[5]),
+		dps = Num(f[6]),
+		percent = Num(f[7]),
+		runSpec = f[8],
+		hps = metric == "hps",
+		boss = metric == "bossdps",
+		reason = (timed and "highest timed" or "highest run") .. (dateText and (" - " .. dateText) or ""),
+		lookedUpAt = SyncedAt(encID, f[8], key),
+		also = ParseMetricExtra(f[11]),
+		also2 = ParseMetricExtra(f[12]),
+		prio = ParseMetricExtra(f[13]), -- damage to priority targets
+		bossFight = ParseMetricExtra(f[14]), -- DPS in the boss fights
+		mobs = f[15] and ParseMobs(f[15]:gsub("^mobs:", ""), ",") or nil, -- total damage to each chosen mob
+		fetched = f[13] and true or nil, -- the app has this run's damage per mob
+		encID = encID,
+		synced = true,
+	}
+end
+
+-- Calls fn(line) for every line of a dungeon that starts with this text, until fn returns true.
+local function EachLineStarting(encID, start, fn)
+	local raw = ns.SyncedLogs.dungeons[encID]
+	if not raw then
+		return
+	end
+	local from = raw:sub(1, #start) == start and 1 or nil
+	if not from then
+		local newline = raw:find("\n" .. start, 1, true)
+		from = newline and newline + 1
+	end
+	while from do
+		local stop = raw:find("\n", from, true)
+		if fn(raw:sub(from, (stop or #raw + 1) - 1)) or not stop then
+			return
+		end
+		local newline = raw:find("\n" .. start, stop, true)
+		from = newline and newline + 1
+	end
+end
+
+-- A player's synced runs in a dungeon by role code ("T", "H", "D"), or nil. who = "name-realmslug".
+local function SyncedRoles(encID, who)
+	CheckSyncedSource()
+	if not (ns.HasSyncedLogs() and ns.SyncedLogs.dungeons[encID]) then
+		return nil
+	end
+	local cache = syncedCache[encID] or {}
+	syncedCache[encID] = cache
+	if cache[who] == nil then
+		local roles = false
+		EachLineStarting(encID, who .. "|", function(line)
+			local _, roleCode, entry = ParseSyncedLine(encID, line)
+			if entry then
+				roles = roles or {}
+				roles[roleCode] = entry
+			end
+		end)
+		cache[who] = roles
+	end
+	return cache[who] or nil
 end
 
 local function LowerASCII(s)
-	return s:gsub("[A-Z]", string.lower)
+	return (s:gsub("[A-Z]", string.lower))
 end
 
 local function SyncedEntry(fullName, dungeon, appliedRole, appliedSpec)
 	if not (dungeon and fullName and ns.HasSyncedLogs()) then
 		return nil
 	end
-	local bucket = ParseSyncedDungeon(dungeon.wclEncounterID)
-	if not bucket then
-		return nil
-	end
 	local name, realm = ns.SplitNameRealm(fullName)
-	local roles = bucket[LowerASCII(name .. "-" .. ns.GetRealmSlug(realm))]
+	local roles = SyncedRoles(dungeon.wclEncounterID, LowerASCII(name .. "-" .. ns.GetRealmSlug(realm)))
 	if not roles then
 		return nil
 	end
@@ -858,27 +1082,123 @@ local function LookedUpText(at, synced)
 	return verb .. (days <= 0 and "today" or days == 1 and "yesterday" or (days .. " days ago"))
 end
 
-local function SyncedRangeText()
+local function RangeText(low, high)
+	if not low then
+		return nil
+	end
+	if high and high < 28 then
+		return low == high and ("+" .. low) or ("+" .. low .. "-+" .. high)
+	end
+	return "+" .. low .. "+"
+end
+
+-- The key levels synced for a dungeon, over all specs ("+21-+22"). nil when that says nothing.
+local function SyncedRangeText(dungeon)
 	local sl = ns.SyncedLogs
 	if not (sl and sl.minKey) then
 		return nil
 	end
-	if sl.maxKey and sl.maxKey < 28 then
-		return sl.minKey == sl.maxKey and ("+" .. sl.minKey) or ("+" .. sl.minKey .. "-+" .. sl.maxKey)
+	local low, high
+	for _, h in ipairs(dungeon and SyncedHistory(dungeon.wclEncounterID) or {}) do
+		low, high = math.min(low or h.min, h.min), math.max(high or h.max, h.max)
 	end
-	return sl.minKey > 2 and ("+" .. sl.minKey .. "+") or nil
+	low, high = low or sl.minKey, high or sl.maxKey
+	return (low > 2 or (high and high < 28)) and RangeText(low, high) or nil
 end
 ns.SyncedRangeText = SyncedRangeText
+
+-- For the panel: one row per season dungeon with what was synced, e.g. { dungeon =, ranges = {
+-- { text = "+21-+22", specs = 37, oldest =, newest = } } }, the range with the most specs first.
+function ns.SyncedOverview()
+	local out = {}
+	for _, dungeon in ipairs(ns.Season.dungeons) do
+		local encID, byRange, ranges = dungeon.wclEncounterID, {}, {}
+		-- A spec's neighbouring ranges count as one ("+18-+20" and "+21-+22").
+		local joined = {}
+		for _, h in ipairs(SyncedHistory(encID)) do
+			local last = joined[#joined]
+			if last and last.spec == h.spec and last.max == h.min - 1 then
+				last.max, last.oldest, last.newest = h.max, math.min(last.oldest, h.at), math.max(last.newest, h.at)
+			else
+				joined[#joined + 1] = { spec = h.spec, min = h.min, max = h.max, oldest = h.at, newest = h.at }
+			end
+		end
+		for _, j in ipairs(joined) do
+			local text = RangeText(j.min, j.max)
+			local range = byRange[text]
+			if not range then
+				range = { text = text, specs = 0, names = {}, oldest = j.oldest, newest = j.newest }
+				byRange[text] = range
+				ranges[#ranges + 1] = range
+			end
+			range.specs = range.specs + 1
+			range.names[#range.names + 1] = j.spec:match(":(.+)$")
+			range.oldest, range.newest = math.min(range.oldest, j.oldest), math.max(range.newest, j.newest)
+		end
+		table.sort(ranges, function(a, b)
+			if a.specs ~= b.specs then
+				return a.specs > b.specs
+			end
+			return a.text > b.text
+		end)
+		out[#out + 1] = { dungeon = dungeon, ranges = ranges,
+			has = ns.HasSyncedLogs() and ns.SyncedLogs.dungeons[encID] ~= nil and ns.SyncedLogs.dungeons[encID] ~= "" }
+	end
+	return out
+end
 
 local function MissingSyncedText(dungeon)
 	if dungeon and ns.SyncedLogs and ns.SyncedLogs.dungeons and not ns.SyncedLogs.dungeons[dungeon.wclEncounterID] then
 		return "This dungeon isn't in your synced data yet."
 	end
-	local rng = SyncedRangeText()
+	local rng = SyncedRangeText(dungeon)
 	if rng then
 		return ("No logged %s run in synced data (unlogged, hidden, renamed, or outside %s)."):format(rng, rng)
 	end
 	return "No logged runs in synced data (unlogged, hidden, or renamed)."
+end
+
+-- The best synced or looked-up run in any dungeon but this one: entry, dungeon.
+local function BestElsewhere(fullName, except, role, spec)
+	local best, where
+	for _, dungeon in ipairs(ns.Season.dungeons) do
+		if dungeon ~= except then
+			local e = ns.LiveEntry(fullName, dungeon, role, spec)
+			if e and not e.none and not e.noLog and e.specMismatch ~= 2 and (e.key or 0) > 0 then
+				if not best or (e.timed and not best.timed) or (e.timed == best.timed and
+						(e.key > best.key or (e.key == best.key and (e.percent or 0) > (best.percent or 0)))) then
+					best, where = e, dungeon
+				end
+			end
+		end
+	end
+	return best, where
+end
+
+-- For a player without a run in this dungeon: when that was last synced (a key done after it isn't in
+-- there), and their best run in another dungeon.
+local function AddNoRunLines(tooltip, fullName, dungeon, role, spec)
+	if not ns.HasSyncedLogs() or dungeon.raid then
+		tooltip:AddLine(ns.LiveEnabled() and "Not loaded yet - Paste logs (or /pl paste) after the PugLogs app looked them up."
+			or MissingSyncedText(dungeon), 0.6, 0.6, 0.6, true)
+		return
+	end
+	local range, at = SyncedRangeText(dungeon), nil
+	for _, h in ipairs(SyncedHistory(dungeon.wclEncounterID)) do
+		at = math.max(at or 0, h.at)
+	end
+	at = at or ns.SyncedLogs.syncedAt
+	local text = "This dungeon isn't in your synced data yet."
+	if ns.SyncedLogs.dungeons[dungeon.wclEncounterID] then
+		text = ("No %slog here when you synced%s."):format(range and (range .. " ") or "",
+			at and date(" (%d %b, %H:%M)", at):gsub("%(0", "(") or "")
+	end
+	tooltip:AddLine(text .. (ns.LiveEnabled() and " Paste logs for newer or lower keys." or ""), 0.6, 0.6, 0.6, true)
+	local best, where = BestElsewhere(fullName, dungeon, role, spec)
+	if best then
+		tooltip:AddLine("Best elsewhere: " .. where.name, 0.6, 0.6, 0.6)
+		AddRunLines(tooltip, best)
+	end
 end
 
 local function AddApplicantLines(applicantID, memberIdx)
@@ -914,15 +1234,7 @@ local function AddApplicantLines(applicantID, memberIdx)
 		if liveRun then
 			GameTooltip:AddDoubleLine(RunLeftText(liveRun.key, liveRun.seconds, liveRun.timed), "|cff888888no log|r", 1, 1, 1, 1, 1, 1)
 		end
-		local msg
-		if ns.LiveEnabled() and ns.HasSyncedLogs() then
-			local rng = SyncedRangeText()
-			msg = rng and ("No logged %s run in synced data - paste logs to check lower keys."):format(rng)
-				or "Not loaded yet - paste again from the PugLogs window."
-		else
-			msg = ns.LiveEnabled() and "Not loaded yet - paste again from the PugLogs window." or MissingSyncedText(dungeon)
-		end
-		GameTooltip:AddLine(msg, 0.6, 0.6, 0.6, true)
+		AddNoRunLines(GameTooltip, fullName, dungeon, assignedRole, AppliedSpecName(applicantID, memberIdx))
 	elseif ns.UnavailableText(entry) then
 		GameTooltip:AddLine(ns.UnavailableText(entry), 1, 0.7, 0.28, true)
 	elseif entry.hidden then
@@ -1014,9 +1326,7 @@ local function AddUnitLines(tooltip)
 	tooltip:AddLine(" ")
 	tooltip:AddLine("PugLogs - " .. dungeon.name, 0, 0.8, 1)
 	if not entry then
-		tooltip:AddLine(ns.LiveEnabled()
-			and "Not loaded yet - Paste logs (or /pl paste) after the PugLogs app looked them up."
-			or MissingSyncedText(dungeon), 0.6, 0.6, 0.6, true)
+		AddNoRunLines(tooltip, (realm and realm ~= "") and (name .. "-" .. realm) or name, dungeon, role, specName)
 	elseif ns.UnavailableText(entry) then
 		tooltip:AddLine(ns.UnavailableText(entry), 1, 0.7, 0.28, true)
 	elseif entry.hidden then
@@ -1032,6 +1342,316 @@ local function AddUnitLines(tooltip)
 		end
 	end
 	if entry and not ns.UnavailableText(entry) and LookedUpText(entry.lookedUpAt, entry.synced) then
+		tooltip:AddLine(LookedUpText(entry.lookedUpAt, entry.synced), 0.5, 0.5, 0.5)
+	end
+end
+
+-- Groups you're looking at in the Group Finder ---------------------------------------
+-- WoW always gives the leader's name. It gives the other members' class, spec and role; their
+-- names are optional in the API, so members are shown only when WoW fills them in.
+
+local function Readable(t)
+	if type(t) ~= "table" or ns.IsSecret(t) then
+		return nil
+	end
+	if canaccesstable and not canaccesstable(t) then
+		return nil
+	end
+	return t
+end
+
+-- Whether a class has this spec ("Frost" is a mage and a death knight).
+local function SpecIsClass(specName, class)
+	local known = false
+	for _, dungeon in ipairs(ns.Season.dungeons) do
+		for _, h in ipairs(SyncedHistory(dungeon.wclEncounterID)) do
+			if h.specName == specName then
+				known = true
+				if h.spec == class .. ":" .. specName then
+					return true
+				end
+			end
+		end
+	end
+	return not known -- data synced before PugLogs kept a history: any class
+end
+
+-- WoW gives the members of a listed group without their realm ("Anna"). The players of that name and
+-- class in your list and the synced data: "anna-kazzak" when there is exactly one, else nil and how many.
+local namesakes, namesakesSource = {}, nil
+local function FindRealm(name, class, spec)
+	if namesakesSource ~= ns.SyncedLogs then
+		namesakes, namesakesSource = {}, ns.SyncedLogs
+	end
+	local start = LowerASCII(name) .. "-"
+	local mine, count = nil, 0
+	for who, p in pairs(ns.AllSavedPlayers and ns.AllSavedPlayers() or {}) do
+		if who:sub(1, #start) == start:lower() and p.class and p.class == class then
+			mine, count = who, count + 1
+		end
+	end
+	if count == 1 then
+		return mine, 1
+	end
+	local cacheKey = start .. (class or "") .. (spec or "")
+	local found = namesakes[cacheKey]
+	if not found then
+		found = { all = {}, sameSpec = {} }
+		local seenAll, seenSpec = {}, {}
+		for _, dungeon in ipairs(ns.HasSyncedLogs() and ns.Season.dungeons or {}) do
+			EachLineStarting(dungeon.wclEncounterID, start, function(line)
+				local f = { strsplit("|", line) }
+				local who, runSpec = f[1], f[8]
+				if not class or SpecIsClass(runSpec, class) then
+					if not seenAll[who] then
+						seenAll[who] = true
+						table.insert(found.all, who)
+					end
+					if runSpec == spec and not seenSpec[who] then
+						seenSpec[who] = true
+						table.insert(found.sameSpec, who)
+					end
+				end
+			end)
+		end
+		namesakes[cacheKey] = found
+	end
+	if #found.all == 1 then
+		return found.all[1], 1
+	elseif #found.sameSpec == 1 then
+		return found.sameSpec[1], 1
+	end
+	return nil, #found.all
+end
+
+local function AddSearchResultLines(tooltip, resultID)
+	if not ns.LogsAvailable() or resultID == nil or ns.IsSecret(resultID) then
+		return
+	end
+	local info = Readable(C_LFGList.GetSearchResultInfo(resultID))
+	local activityIDs = info and Readable(info.activityIDs)
+	local dungeon = activityIDs and ns.DungeonFromActivity(activityIDs[1])
+	if not dungeon then
+		return -- a raid, a delve, an older dungeon...
+	end
+	local people, leaderName = {}, Clean(info.leaderName)
+	for i = 1, Clean(info.numMembers) or 0 do
+		local m = Readable(C_LFGList.GetSearchResultPlayerInfo(resultID, i))
+		if m then
+			local isLeader = Clean(m.isLeader) == true
+			-- The leader's own field has the realm; the members' names come without it.
+			local name = (isLeader and leaderName) or Clean(m.name) or nil
+			if name and name ~= "" then
+				table.insert(people, isLeader and 1 or #people + 1,
+					{ name = name, leader = isLeader, class = Clean(m.classFilename), role = Clean(m.assignedRole), spec = Clean(m.specName) })
+			end
+		end
+	end
+	if leaderName and not (people[1] and people[1].leader) then
+		table.insert(people, 1, { name = leaderName, leader = true })
+	end
+	if #people == 0 then
+		return
+	end
+	tooltip:AddLine(" ")
+	tooltip:AddLine("PugLogs - " .. dungeon.name, 0, 0.8, 1)
+	for _, p in ipairs(people) do
+		local role = (p.role == "TANK" or p.role == "HEALER" or p.role == "DAMAGER") and p.role or nil
+		local color = p.class and RAID_CLASS_COLORS[p.class]
+		local who, namesakeCount, realmText = p.name, 1, ""
+		if not p.leader and not p.name:find("-", 1, true) then
+			who, namesakeCount = FindRealm(p.name, p.class, p.spec)
+			-- Found by name and class only: show which realm the numbers belong to.
+			realmText = who and (" |cff999999(%s)|r"):format((who:match("%-(.+)$"):gsub("%-", " "):gsub("%f[%a]%a", string.upper))) or ""
+		end
+		tooltip:AddLine((p.name:match("^[^-]+") or p.name) .. (p.leader and " |cff999999(leader)|r" or realmText),
+			color and color.r or 1, color and color.g or 1, color and color.b or 1)
+		if not who then
+			tooltip:AddLine(namesakeCount > 1
+				and ("%d players have this name, and WoW doesn't say which realm this one is on."):format(namesakeCount)
+				or "No synced run of anyone with this name and class.", 0.6, 0.6, 0.6, true)
+		else
+			if ns.AddSavedPlayerLines then
+				ns.AddSavedPlayerLines(tooltip, who)
+			end
+			local entry = ns.LiveEntry(who, dungeon, role, p.spec)
+			if entry and not entry.none then
+				AddRunLines(tooltip, entry)
+				local text = entry.runSpec and entry.runSpec ~= "" and ("as " .. entry.runSpec) or ""
+				if entry.specMismatch == 2 or entry.specMismatch == 1 then
+					tooltip:AddLine(text .. (p.spec and (" - now " .. p.spec) or ""), 1, 0.7, 0.28)
+				elseif text ~= "" then
+					tooltip:AddLine(text, 0.6, 0.6, 0.6)
+				end
+			else
+				if entry and entry.hidden then
+					tooltip:AddLine("Logs hidden on Warcraft Logs.", 0.6, 0.6, 0.6)
+				else
+					AddNoRunLines(tooltip, who, dungeon, role, p.spec)
+				end
+			end
+		end
+	end
+	tooltip:Show()
+end
+ns.AddSearchResultLines = AddSearchResultLines -- used by tests
+
+-- Searching for any player -----------------------------------------------------------
+
+-- Lower and upper case of the two-byte letters in player names (é, ö, я...): WoW's own lower()
+-- only knows A-Z, and synced names keep other letters as WoW writes them (a capital only in front).
+local function SwapCase(text, upper)
+	return (text:gsub("([\195\208\209])([\128-\191])", function(a, b)
+		local lead, byte = a:byte(), b:byte()
+		if lead == 195 then -- Latin: À-Þ (128-158) and à-þ (160-190)
+			if upper and byte >= 160 and byte <= 190 and byte ~= 183 then
+				return a .. string.char(byte - 32)
+			elseif not upper and byte <= 158 and byte ~= 151 then
+				return a .. string.char(byte + 32)
+			end
+		elseif upper then -- Cyrillic
+			if lead == 208 and byte >= 176 then
+				return "\208" .. string.char(byte - 32)
+			elseif lead == 209 and byte <= 143 then
+				return "\208" .. string.char(byte + 32)
+			elseif lead == 209 and byte == 145 then
+				return "\208\129"
+			end
+		elseif lead == 208 then
+			if byte >= 144 and byte <= 159 then
+				return "\208" .. string.char(byte + 32)
+			elseif byte >= 160 and byte <= 175 then
+				return "\209" .. string.char(byte - 32)
+			elseif byte == 129 then
+				return "\209\145"
+			end
+		end
+	end))
+end
+
+-- "bOB" -> "Bob", "яша" -> "Яша": a name the way WoW writes it.
+local function ProperName(name)
+	name = SwapCase(LowerASCII(name), false)
+	local first = name:match("^[%z\1-\127\194-\244][\128-\191]*") or ""
+	return SwapCase(first:upper(), true) .. name:sub(#first + 1)
+end
+ns.ProperName = ProperName
+
+-- Players whose name starts with this text ("bob", "Bob-TarrenMill"), from the synced data and your
+-- saved lookups: a sorted list of { who = "bob-tarren-mill", key =, percent =, spec =, timed = } with
+-- each one's best run, exact names first. Second value: true when there are more than limit.
+function ns.SearchPlayers(text, limit)
+	text = strtrim(text or ""):gsub("%s*%-%s*", "-")
+	local typedName, typedRealm = text:match("^([^-]+)%-?(.*)$")
+	if not typedName or #typedName < 2 then
+		return {}, false
+	end
+	local name = LowerASCII(ProperName(typedName))
+	local starts = { typedRealm == "" and name or (name .. "-" .. ns.GetRealmSlug(typedRealm)) }
+	if typedRealm ~= "" then -- a realm that's still being typed: "tarr"
+		starts[2] = name .. "-" .. LowerASCII(typedRealm)
+	end
+	local found, list, more = {}, {}, false
+	local function Add(who, entry, role)
+		local p = found[who]
+		if not p then
+			if #list >= limit then
+				more = true
+				return true
+			end
+			p = { who = who, exact = who:match("^[^-]+") == name }
+			found[who] = p
+			list[#list + 1] = p
+		end
+		if entry and not entry.none and (entry.key or 0) > 0 and (not p.key or (entry.timed and not p.timed)
+				or (entry.timed == p.timed and (entry.key > p.key or (entry.key == p.key and (entry.percent or 0) > (p.percent or 0))))) then
+			p.key, p.percent, p.spec, p.timed, p.role = entry.key, entry.percent, entry.runSpec, entry.timed, role
+		end
+	end
+	for _, start in ipairs(starts) do
+		for _, dungeon in ipairs(ns.Season.dungeons) do
+			local encID = dungeon.wclEncounterID
+			if ns.HasSyncedLogs() then
+				-- Exact name first, so a short name isn't pushed out by the longer ones.
+				for _, from in ipairs(typedRealm == "" and { start .. "-", start } or { start }) do
+					EachLineStarting(encID, from, function(line)
+						local who, code, entry = ParseSyncedLine(encID, line)
+						return who and Add(who, entry, CODE_TO_ROLE[code])
+					end)
+				end
+			end
+			for who, entry in pairs(PugLogsDB.liveSaved and PugLogsDB.liveSaved[encID] or {}) do
+				if who:sub(1, #start) == start:lower() then
+					Add(who, entry)
+				end
+			end
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.exact ~= b.exact then
+			return a.exact
+		end
+		if (a.key or 0) ~= (b.key or 0) then
+			return (a.key or 0) > (b.key or 0)
+		end
+		return a.who < b.who
+	end)
+	return list, more
+end
+
+-- Every run we have of one player ("name-realmslug"): one row per season dungeon and role,
+-- { dungeon =, role =, entry = }; entry nil when there's nothing for that dungeon.
+function ns.PlayerRuns(who)
+	local rows = {}
+	for _, dungeon in ipairs(ns.Season.dungeons) do
+		local encID, any = dungeon.wclEncounterID, false
+		local live = ns.LiveEnabled() and PugLogsDB.liveSaved and PugLogsDB.liveSaved[encID]
+			and PugLogsDB.liveSaved[encID][who:lower()]
+		if live and (live.lookedUpAt or 0) < time() - KeepSeconds() then
+			live = nil
+		end
+		local roles = SyncedRoles(encID, who)
+		for _, code in ipairs({ "T", "H", "D" }) do
+			if roles and roles[code] then
+				rows[#rows + 1] = { dungeon = dungeon, role = CODE_TO_ROLE[code], entry = roles[code] }
+				any = true
+			end
+		end
+		-- A looked-up run is shown too when it says something the synced ones don't.
+		if live and (not any or not live.none) then
+			local same = false
+			for _, code in ipairs({ "T", "H", "D" }) do
+				local e = roles and roles[code]
+				same = same or (e and e.key == live.key and e.runSpec == live.runSpec)
+			end
+			if not same then
+				rows[#rows + 1] = { dungeon = dungeon, entry = live }
+				any = true
+			end
+		end
+		if not any then
+			rows[#rows + 1] = { dungeon = dungeon }
+		end
+	end
+	return rows
+end
+
+-- A run's full lines, for the Search tab's tooltip.
+function ns.AddRunTooltip(tooltip, entry, dungeon)
+	if not entry then
+		tooltip:AddLine(ns.HasSyncedLogs() and MissingSyncedText(dungeon) or "Not looked up yet.", 0.6, 0.6, 0.6, true)
+	elseif ns.UnavailableText(entry) then
+		tooltip:AddLine(ns.UnavailableText(entry), 1, 0.7, 0.28, true)
+	elseif entry.none then
+		tooltip:AddLine(entry.hidden and "Logs hidden - they hid their rankings on Warcraft Logs."
+			or entry.other and ns.OtherCharacterText(entry) or "No logs in this dungeon this season.", 0.6, 0.6, 0.6, true)
+	else
+		AddRunLines(tooltip, entry)
+		if entry.runSpec and entry.runSpec ~= "" then
+			tooltip:AddLine("as " .. entry.runSpec .. (entry.reason and entry.reason ~= "" and (" - " .. entry.reason) or ""), 0.6, 0.6, 0.6)
+		end
+	end
+	if entry and LookedUpText(entry.lookedUpAt, entry.synced) then
 		tooltip:AddLine(LookedUpText(entry.lookedUpAt, entry.synced), 0.5, 0.5, 0.5)
 	end
 end
@@ -1055,11 +1675,18 @@ local function OnApplicantEnter(self)
 end
 
 -- The Group Finder UI normally loads before addons; hook it once it exists.
-local hooked = false
+local hooked, searchHooked = false, false
 local function HookGroupFinder()
 	if not hooked and LFGListApplicantMember_OnEnter then
 		hooksecurefunc("LFGListApplicantMember_OnEnter", OnApplicantEnter)
 		hooked = true
+	end
+	-- Groups in the search results. EllesmereUI's own list fills its tooltip with this function too.
+	if not searchHooked and LFGListUtil_SetSearchEntryTooltip then
+		hooksecurefunc("LFGListUtil_SetSearchEntryTooltip", function(tooltip, resultID)
+			pcall(AddSearchResultLines, tooltip, resultID) -- must never break the Group Finder
+		end)
+		searchHooked = true
 	end
 	AddViewerButton()
 end

@@ -24,7 +24,14 @@ work without the app.
 - **Sync to WoW (no app while playing, no barcodes, no pasting):** pick your region, key range
   (e.g. +22 to +24), dungeons, classes/specs and metrics (DPS, HPS, Boss DPS per role) and sync
   directly into the addon. Supports automatic hourly/daily sync with checkpoint resume, per-dungeon
-  coverage counts, and one-click single-dungeon sync.
+  coverage counts, and one-click single-dungeon sync. The app shows what you already synced and
+  can skip those key levels.
+- **Groups you want to join:** hover a group in the Group Finder to see the runs of its leader and
+  members in that dungeon.
+- **Find any player:** the panel's Search tab (or `/pl find Name`) shows a player's runs in every
+  dungeon, also when they are not in your group or your applicants.
+- **Boss and priority damage** (optional): DPS in the boss fights, DPS on priority mobs, and the
+  damage to single mobs that you choose.
 - **Live WoW key-level check:** automatically compares Blizzard's live highest key in your dungeon
   against your synced log, so if someone timed a higher key today you immediately see `+22 (+21)`
   in the panel and tooltip.
@@ -56,8 +63,8 @@ work without the app.
 
 **The app**
 - A **live window** next to the game: applicants and your group with their runs, updating within
-  seconds. Click a key level to open that exact log. Its own sort and filters, Settings, and a meter
-  of your Warcraft Logs API use.
+  seconds. Click a key level to open that exact log. Its own sort and filters, Settings, and
+  meters of your two hourly Warcraft Logs allowances.
 - **Copy for WoW** puts the results on the clipboard by hand; with **Auto-copy** it updates the
   clipboard whenever results change.
 - **Installs and updates the addon**, and updates itself.
@@ -202,6 +209,8 @@ On macOS you can symlink the addon into WoW to edit it in place
 
 ## Using it
 
+These steps are for live lookups. For Sync to WoW, see [below](#sync-to-wow).
+
 1. **List a Mythic+ key** in the Group Finder. Applicants appear in the PugLogs window within a few
    seconds of applying.
 2. **Hover** over an applicant to see their run in the tooltip: click **Paste logs** (above your
@@ -209,6 +218,35 @@ On macOS you can symlink the addon into WoW to edit it in place
 3. **Click a key level** in the window to open that exact log on Warcraft Logs (Damage Done tab,
    or Healing for HPS). Click a name for their Warcraft Logs page for your dungeon.
 4. **Right-click** any applicant or player → **Check logs** for their Warcraft Logs page.
+
+### Sync to WoW
+1. In the app, click **Sync to WoW**. Choose the key levels, dungeons, specs and numbers.
+2. Click **Sync Now** and wait until it is done. Then type `/reload` in WoW.
+
+- **Already synced** shows for each dungeon which keys and specs you have, and from when. With
+  **Keys you already synced** set to Skip, a sync only reads the key levels that are missing. If you
+  have +21 and +22 and now want +20 and +23, it reads only +20 and +23.
+- **Large syncs run over many hours.** The app uses the points of one hour, waits for the reset and
+  goes on, also after you close and open the app. **Use each hour** keeps a half or three quarters of
+  your points free for live lookups.
+- **Boss and priority damage** (optional, off by default): after a sync, the app also reads the damage
+  that each player did to each enemy in the logged runs. Tooltips then show the DPS **in the boss
+  fights** and the **Priority DPS**, which is the damage to important trash mobs. You choose from
+  which key level, and you can change the list of priority mobs for each dungeon. This takes about
+  3 ordinary points and 1 second per run. Runs from a sync before version 0.11 need one more sync first.
+
+### Damage to single mobs
+Click **Mobs** in the panel (or type `/pl mobs`) and tick the mobs you want to see. Tooltips then show
+how much damage each player did to them. You can choose from the priority mobs that are ticked in
+the app, and **Boss and priority damage** must be on. The list of mobs is in `companion/mobs.py`
+and `PugLogs/Data/Mobs.lua`. For a new season, run `python3 tools/update_mobs.py` and update
+`BOSSES` in `companion/priority.py`.
+
+### Groups and other players
+Hover a group in the Group Finder to see the runs of its leader and members, from your synced data and
+saved lookups. WoW gives the members without their realm, so PugLogs finds them by name and class. If
+several players have the same name, the tooltip says so. For anyone else, use the panel's **Search**
+tab, `/pl find Name-Realm`, or **Show runs** in the right-click menu.
 
 ### Which run is shown
 Their highest timed run in the listed dungeon (highest percentile if they timed that level more
@@ -326,6 +364,9 @@ they're never looked up.
 | `/pl opt` | Open the settings (live lookups, group and raid lookups, applicant panel, filters, My players, app download link) |
 | `/pl panel` | Open the PugLogs panel (applicants and My players), also after closing it with its X |
 | `/pl players` | Open your saved players (Good / Okay / Avoid, with notes) |
+| `/pl find Name-Realm` | A player's runs in every dungeon (the start of a name is enough) |
+| `/pl synced` | What you synced from Warcraft Logs, and when |
+| `/pl mobs` | Choose the mobs whose damage you want to see in tooltips |
 | `/pl Name-Realm [dungeon]` | Link to a player's logs, e.g. `/pl Anna-Kazzak voidscar` |
 | `/pl paste` | Open the paste box when your group isn't listed (no Paste logs button then) |
 

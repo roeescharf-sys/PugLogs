@@ -13,3 +13,14 @@ assert(data.players["hider-blackrock"].hidden and data.players["hider-blackrock"
 assert(data.players["vague-blackrock"].other == "", "the class may be missing")
 assert(not ns.OtherCharacterText(data.players["vague-blackrock"]):find("(", 1, true), "then no brackets")
 assert(data.count == 4, "four players: " .. data.count)
+
+-- Field 33: damage to priority targets. Older apps don't send it.
+local fields = { "Prio-kazzak", "21", "1", "1800", "300000", "80" }
+for i = #fields + 1, 32 do fields[i] = "" end
+fields[33], fields[34], fields[35] = "120000", "250000", "262011=10000 270306=0"
+local prio = ns.ParseLiveData("PLR1;12993;0;Altar of Fangs;" .. table.concat(fields, ",") .. ";Old-kazzak,21,1,1800,300000,80;!keep,7")
+assert(prio.players["prio-kazzak"].prio.amount == 120000 and ns.PriorityShare(prio.players["prio-kazzak"]) == 40, "priority damage")
+assert(prio.players["prio-kazzak"].bossFight.amount == 250000 and prio.players["old-kazzak"].bossFight == nil, "boss-fight DPS")
+assert(prio.players["prio-kazzak"].mobs[262011].amount == 10000000 and prio.players["prio-kazzak"].mobs[270306].amount == 0
+	and prio.players["old-kazzak"].mobs == nil, "damage per mob")
+assert(prio.players["old-kazzak"].prio == nil, "none from older apps")

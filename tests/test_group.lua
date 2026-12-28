@@ -180,3 +180,26 @@ assert(select(2, codes[#codes]:gsub("\n", "")) == 25, "with all 25 in it")
 -- 4. The addon keeps the time of each screenshot it takes (the app deletes leftover ones by them).
 assert(type(PugLogsDB.shots) == "table" and #PugLogsDB.shots == shots, "one time per screenshot")
 assert(PugLogsDB.shots[#PugLogsDB.shots] <= time() and PugLogsDB.shots[#PugLogsDB.shots] > time() - 10, "the time it was taken")
+
+-- 5. A player searched for in the panel: the request holds only them, no update replaces them while
+--    the paste box waits, and the applicants are sent again once it closes.
+Advance(20)
+before = #codes
+ns.OpenPasteBox({ fullName = "Someone-tarren-mill", dungeon = ns.Season.dungeons[1], role = "HEALER" })
+Advance(4)
+dungeonName, flag, names = Last()
+assert(#codes == before + 1 and flag == "R" and names == "Someone", "only the searched player: " .. names)
+assert(codes[#codes]:find("\n0\tSomeone\ttarren-mill\t0\tH\t", 1, true), codes[#codes])
+applicants = { "Echo-Silvermoon" }
+env.Fire("LFG_LIST_APPLICANT_LIST_UPDATED")
+Advance(5)
+assert(#codes == before + 1, "a new applicant waits for the searched player's answer")
+PugLogsPasteFrame:Hide()
+PugLogsPasteFrame.scripts.OnHide(PugLogsPasteFrame)
+Advance(5)
+dungeonName, flag, names = Last()
+assert(#codes == before + 2 and names == "Echo" and flag ~= "R", "then the applicants again: " .. names)
+-- The normal Paste logs button (which passes itself) asks about the applicants.
+ns.OpenPasteBox(PugLogsPasteFrame)
+Advance(4)
+assert(select(3, Last()) == "Echo", "the button asks for the applicants")

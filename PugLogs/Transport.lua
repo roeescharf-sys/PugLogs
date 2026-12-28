@@ -322,6 +322,7 @@ local lastProgressAt -- GetTime() when the running capture last drew a code
 local pagesFlag -- request flag carried by the running capture ("R" = paste box), if any
 local STALE_AFTER = FAILSAFE + 3
 local lastRequestAt -- GetTime() of your last paste request as a group member (it carried the applicants)
+local searchHold -- GetTime() until which updates wait for the answer about a player you searched for
 local REQUEST_HOLD = 17 -- seconds: the app keeps copying for a paste request for 15 (PASTE_WAIT in app.py)
 
 -- delivered: every screenshot of this capture was saved (so the companion can read it now).
@@ -531,6 +532,10 @@ function SendNow(force)
 		pendingTimer = C_Timer.NewTimer(REQUEST_HOLD - (GetTime() - lastRequestAt) + 0.1, function() SendNow(false) end)
 		return
 	end
+	if searchHold and not force and GetTime() < searchHold then
+		pendingTimer = C_Timer.NewTimer(searchHold - GetTime() + 0.1, function() SendNow(false) end)
+		return
+	end
 	local dungeon, lines, filtered = CollectAll(false)
 	local signature = Signature(dungeon, lines, filtered)
 	if signature == lastSignature and not force then
@@ -551,6 +556,12 @@ function ScheduleSend()
 		pendingTimer:Cancel()
 	end
 	pendingTimer = C_Timer.NewTimer(DEBOUNCE, function() SendNow(false) end)
+end
+
+-- The paste box about a searched player closed: the app gets your applicants and group back.
+function ns.EndSearchRequest()
+	searchHold = nil
+	ScheduleSend()
 end
 
 -- Events ---------------------------------------------------------------------------
@@ -674,10 +685,22 @@ function ns.SendRequest(flag)
 		return
 	end
 	local dungeon, lines, filtered
-	if flag == "R" then
+	local search = flag == "R" and ns.searchTarget
+	if search then
+		-- A player you searched for: the request holds only them (number 0). The app then has them
+		-- instead of your applicants, so your list is sent again when the paste box closes.
+		local name, realm = ns.SplitNameRealm(search.fullName)
+		dungeon, filtered = search.dungeon, 0
+		lines = { table.concat({ 0, name, ns.GetRealmSlug(realm), 0, ROLE_CODES[search.role or ""] or "", 0, 0, 0 }, "\t") }
+		lastSignature = nil
+		searchHold = GetTime() + REQUEST_HOLD
+		pages = BuildPages(dungeon, lines, filtered, flag)
+	elseif flag == "R" then
 		dungeon, lines, filtered = CollectAll(true)
 	end
-	if dungeon then
+	if search then
+		Trace("request for a searched player")
+	elseif dungeon then
 		-- The next automatic update is only needed once its own list changes. As a group member
 		-- that list is just your group: compared with this request's list (applicants too) it
 		-- always looked new, went out right after the request and replaced the applicants in the app.

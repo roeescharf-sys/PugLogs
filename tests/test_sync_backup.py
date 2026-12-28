@@ -20,6 +20,7 @@ def setup():
     """A WoW folder with the addon as downloaded, and no copy kept yet."""
     tmp = tempfile.mkdtemp()
     sync.BACKUP_FILE = os.path.join(tmp, "config", "synced-logs.lua")
+    sync.STATE_FILE = os.path.join(tmp, "config", "sync-state.json")  # (priority.db is beside it)
     path = sync.addon_data_path(tmp)
     os.makedirs(os.path.dirname(path))
     write(path, EMPTY)

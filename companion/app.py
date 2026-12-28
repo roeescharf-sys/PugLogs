@@ -23,6 +23,7 @@ import inbox
 import installer
 import lookup
 import payload
+import priority
 import report
 import sync
 import updates
@@ -64,8 +65,8 @@ def load_filters(values=None):
 
 def filter_reason(member, f):
     """Why the window's filters hide this applicant, or None. Players already in your group
-    (negative numbers from the addon) are never hidden."""
-    if member.application_id < 0:
+    (negative numbers from the addon) and players you search for are never hidden."""
+    if member.application_id <= 0:  # 0 = a player you searched for in the addon
         return None
     if f["minItemLevel"] and member.item_level < f["minItemLevel"]:
         return "item level"
@@ -152,6 +153,7 @@ class State:
                 "specIcons": bool(window.get_setting("specIcons", True)),
                 "keepDays": keep_days(),
                 "metrics": lookup.METRICS,
+                "priority": lookup.PRIORITY,
                 "belowRating": below,
                 "messages": list(self.messages),
                 "setupNeeded": self.setup_needed,
@@ -199,12 +201,15 @@ def connection_status():
 def result_key(member, encounter_id, key_level):
     # The featured run depends on your key level, the role they applied as and the numbers
     # wanted for that role (DPS/HPS/Boss DPS; none = not looked up).
-    return f"{member.key}:{encounter_id}:{key_level}:{member.role}:{'+'.join(lookup.metrics_for(member))}"
+    return (f"{member.key}:{encounter_id}:{key_level}:{member.role}:{'+'.join(lookup.metrics_for(member))}"
+            + ("+priority" if lookup.PRIORITY else ""))
 
 
 state = State()
 lookup.set_keep_days(int(window.get_setting("keepDays", 1)))
 lookup.set_metrics(window.get_setting("metrics", lookup.METRICS))
+lookup.set_priority(window.get_setting("priority", False))
+priority.set_custom(window.get_setting("priorityMobs", {}))
 # (priority, order, job), processed in order.
 work = queue.PriorityQueue()
 _order = itertools.count()
@@ -699,6 +704,21 @@ class Handler(BaseHTTPRequestHandler):
                 lookup.set_metrics(body.get("metrics") or {})
                 window.set_setting("metrics", lookup.METRICS)
                 reply = {"metrics": lookup.METRICS}
+            elif self.path == "/api/priority":
+                lookup.set_priority(body["on"])
+                window.set_setting("priority", lookup.PRIORITY)
+                reply = {"priority": lookup.PRIORITY}
+            elif self.path == "/api/prioritymobs":
+                # {"dungeonId": 12993, "names": [...]}; names null = PugLogs' own list again
+                lists = priority.custom()
+                lists.pop(str(int(body["dungeonId"])), None)
+                if body.get("names") is not None:
+                    lists[str(int(body["dungeonId"]))] = body["names"]
+                window.set_setting("priorityMobs", priority.set_custom(lists))
+                for result in list(state.results.values()):
+                    lookup.fill_priority(result)
+                _syncer.mobs_changed()
+                reply = sync_snapshot()
             elif self.path == "/api/specicons":
                 window.set_setting("specIcons", bool(body["on"]))
                 reply = {"specIcons": bool(body["on"])}
@@ -726,6 +746,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/sync/dungeon":
                 did = int(body["dungeonId"])
                 started = _syncer.start(only_dungeons=[did])
+                reply = {"started": started, **sync_snapshot()}
+            elif self.path == "/api/sync/priority":
+                started = _syncer.start(body or None, priority_only=True)
                 reply = {"started": started, **sync_snapshot()}
             elif self.path == "/api/sync/stop":
                 _syncer.stop()
@@ -777,7 +800,7 @@ def sync_snapshot():
     rate = snap["status"].get("rate") or (_lookup.estimated_rate() if _lookup else state.rate) or {}
     db_limit = rate.get("databaseLimitPerHour")
     if db_limit:
-        snap["estimate"] = sync.estimate_cost(snap["config"], db_limit)
+        snap["estimate"] = _syncer.estimate(snap["config"], db_limit, snap["coverage"])
         snap["dbLimitPerHour"] = db_limit
     return snap
 
@@ -790,6 +813,7 @@ def start_services():
         return
     lk = _lookup = lookup.Lookup(log=state.log)
     state.rate = lk.refresh_rate()
+    _syncer.on_rate = lk.share_rate
     _services_started = True
     with state.lock:
         state.setup_needed = False

@@ -7,6 +7,7 @@ companion window, no QR screenshots and no pasting.
 """
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -14,7 +15,9 @@ import sys
 import threading
 import time
 
+import history
 import payload
+import priority
 import wcl
 import wowdir
 
@@ -26,6 +29,54 @@ COSTS_FILE = os.path.expanduser("~/.config/puglogs/sync-costs.json")
 # through CurseForge or Wago replaces the synced one; the app puts it back from here.
 BACKUP_FILE = os.path.expanduser("~/.config/puglogs/synced-logs.lua")
 AUTO_INTERVALS = (0, 1, 6, 12, 24)
+# What "Sync Now" reads again: -1 = everything selected, 0 = only what was never synced, else also
+# what was synced more than this many hours ago.
+REFRESH_CHOICES = (-1, 0, 24, 72, 168)
+HOUR_SHARES = (100, 50, 25)  # percent of the hourly points a sync uses; the rest is for looking players up
+PRIORITY_RESERVE = 100  # ordinary API points per hour that priority damage leaves for lookups
+
+
+def history_file():
+    return os.path.join(os.path.dirname(STATE_FILE), "sync-history.json")
+
+
+def sequence_file():
+    """The sync that's being worked through, hour by hour. It's there from the start of a sync until it's
+    done or stopped, so the app goes on with it after a restart."""
+    return os.path.join(os.path.dirname(STATE_FILE), "sync-sequence.json")
+
+
+def load_sequence():
+    try:
+        with open(sequence_file(), encoding="utf-8") as f:
+            seq = json.load(f)
+        return {**seq, "config": normalize_config(seq["config"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_sequence(seq):
+    """None = nothing left to do."""
+    path = sequence_file()
+    if seq is None:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(seq, f)
+    os.replace(path + ".tmp", path)
+
+
+def usable_per_hour(limit, share, reserve):
+    """How many of the hourly points a sync uses."""
+    return max(1, min(limit * share / 100, limit - reserve))
+
+
+def priority_file():
+    return os.path.join(os.path.dirname(STATE_FILE), "priority.db")
 
 # Current season dungeons: loaded from PugLogs/Data/Season.lua when present (fallback below).
 _FALLBACK_DUNGEONS = [
@@ -104,6 +155,7 @@ TIMED_MEDALS = {"gold", "silver", "bronze"}
 MAX_SCAN_KEY = 28
 BATCH_SIZE = 5
 DB_RESERVE = 3
+SECONDS_PER_POINT = 0.15  # measured: 4,027 points of leaderboard pages took 9 minutes
 POINTS_RESERVE = 20
 
 
@@ -192,6 +244,9 @@ def default_config():
         },
         "maxPages": 20,
         "autoEveryHours": 0,
+        "refreshHours": -1,
+        "hourShare": 100,
+        "priorityKey": 0,  # priority damage for runs at this key level and up; 0 = off
     }
 
 
@@ -238,6 +293,21 @@ def normalize_config(raw):
         auto_hours = 0
     if auto_hours not in AUTO_INTERVALS:
         auto_hours = 0
+    try:
+        refresh = int(raw.get("refreshHours", base["refreshHours"]))
+    except (TypeError, ValueError):
+        refresh = -1
+    if refresh not in REFRESH_CHOICES:
+        refresh = -1
+    share = raw.get("hourShare")
+    if share not in HOUR_SHARES:
+        share = 100
+    try:
+        priority_key = int(raw.get("priorityKey", base["priorityKey"]))
+    except (TypeError, ValueError):
+        priority_key = 0
+    if not 2 <= priority_key <= MAX_SCAN_KEY:
+        priority_key = 0
     return {
         "region": region,
         "minKey": min_key,
@@ -247,6 +317,9 @@ def normalize_config(raw):
         "metrics": metrics,
         "maxPages": max_pages,
         "autoEveryHours": auto_hours,
+        "refreshHours": refresh,
+        "hourShare": share,
+        "priorityKey": priority_key,
     }
 
 
@@ -309,8 +382,8 @@ def load_checkpoint(cfg):
     return cp
 
 
-def save_checkpoint(cfg, done_streams, collected, points_used=0):
-    """Saves partial progress so multi-hour scans survive restarts without re-spending points."""
+def save_checkpoint(cfg, done_streams, collected, points_used=0, refresh_hours=-1, wanted=None, positions=None):
+    """positions: {list being read: its bracket}. Saves partial progress so multi-hour scans survive restarts without re-spending points."""
     os.makedirs(os.path.dirname(CHECKPOINT_FILE), exist_ok=True)
     serial = {}
     for d_id, d_map in collected.items():
@@ -326,7 +399,10 @@ def save_checkpoint(cfg, done_streams, collected, points_used=0):
             "fingerprint": config_fingerprint(cfg),
             "savedAt": int(time.time()),
             "pointsUsed": points_used,
+            "refreshHours": refresh_hours,
+            "levels": [[d, spec, keys] for (d, spec), keys in (wanted or {}).items()],
             "doneStreams": sorted(done_streams),
+            "positions": positions or {},
             "collected": serial,
         }, f)
     os.replace(tmp, CHECKPOINT_FILE)
@@ -385,8 +461,9 @@ def save_costs(costs):
     os.replace(tmp, COSTS_FILE)
 
 
-def estimate_cost(cfg, db_limit_per_hour=None, costs=None):
-    """Estimated Warcraft Logs ranking points, using measured costs from past syncs when available."""
+def estimate_cost(cfg, db_limit_per_hour=None, costs=None, wanted=None):
+    """Estimated Warcraft Logs ranking points, using measured costs from past syncs when available.
+    wanted: {(dungeon ID, spec key): [key levels]} that this sync would read; None = everything selected."""
     cfg = normalize_config(cfg)
     costs = costs if costs is not None else load_costs()
     pts_per_page = float(costs.get("pointsPerPage") or 1.35)
@@ -408,13 +485,15 @@ def estimate_cost(cfg, db_limit_per_hour=None, costs=None):
     for d_id in cfg["dungeons"]:
         for spec_key in cfg["specs"]:
             spec = SPEC_BY_KEY.get(spec_key)
-            if not spec:
+            if not spec or (wanted is not None and (d_id, spec_key) not in wanted):
                 continue
             m_count = len(role_metrics(cfg, spec["role"]))
             if not m_count:
                 continue
             triples += m_count
-            for k in range(cfg["minKey"], upper + 1):
+            for k in range(cfg["minKey"], upper + 1) if wanted is None else wanted[d_id, spec_key]:
+                if k > upper:
+                    continue
                 total_slots += m_count
                 ck = f"{region}:{d_id}:{spec_key}:{k}"
                 if ck in measured_pages:
@@ -430,8 +509,48 @@ def estimate_cost(cfg, db_limit_per_hour=None, costs=None):
         "estimatedPoints": est_points,
         "estimatedHours": hours,
         "measured": total_slots > 0 and measured_slots >= total_slots * 0.7,
-        "fitsInOneHour": bool(db_limit_per_hour and est_points <= max(1, db_limit_per_hour - DB_RESERVE)),
+        "fitsInOneHour": bool(db_limit_per_hour and est_points <= usable_per_hour(db_limit_per_hour, cfg["hourShare"], DB_RESERVE)),
+        # How many hours the hourly limit spreads it over.
+        "parts": math.ceil(est_points / usable_per_hour(db_limit_per_hour, cfg["hourShare"], DB_RESERVE))
+        if db_limit_per_hour else None,
     }
+
+
+def levels_to_sync(cfg, hist, refresh_hours, empty_dungeons=()):
+    """{(dungeon ID, spec key): [key levels]} that a sync has to read; specs with nothing to read are
+    left out. A key level counts as synced once every number asked for was read there. When one is
+    missing, all of them are read again at that level: a player's line needs them together.
+    empty_dungeons: no runs in the addon's file (removed by hand, or another WoW folder), so their
+    history doesn't count."""
+    oldest = time.time() - refresh_hours * 3600 if refresh_hours > 0 else 0
+    wanted = {}
+    for d_id in cfg["dungeons"]:
+        for spec_key in cfg["specs"]:
+            metrics = role_metrics(cfg, SPEC_BY_KEY[spec_key]["role"])
+            levels = []
+            for key in range(cfg["minKey"], cfg["maxKey"] + 1) if metrics else ():
+                at = hist.synced_at(cfg["region"], d_id, spec_key, metrics, key, key)
+                if refresh_hours < 0 or not at or at < oldest or d_id in empty_dungeons:
+                    levels.append(key)
+            if levels:
+                wanted[d_id, spec_key] = levels
+    return wanted
+
+
+def load_history():
+    """The sync history. The first time, it's filled from the last sync if that one was complete:
+    before the history existed, only its date and key range were kept."""
+    hist = history.History(history_file())
+    if hist.exists:
+        return hist
+    last, cfg = load_last_meta(), load_config()
+    lists = [(d, s, m) for d in cfg["dungeons"] for s in cfg["specs"]
+             for m in role_metrics(cfg, SPEC_BY_KEY[s]["role"])]
+    if (last.get("complete") and last.get("completedAt") and lists and last.get("totalLists") == len(lists)
+            and all(last.get(k) == cfg[k] for k in ("region", "minKey", "maxKey"))):
+        for d, s, m in lists:
+            hist.mark(cfg["region"], d, s, m, cfg["minKey"], cfg["maxKey"], last["completedAt"])
+    return hist  # not saved yet: the next sync does that
 
 
 def compute_percent(rank_index, total):
@@ -451,17 +570,24 @@ def _better_run(a, b):
     return key_a > key_b
 
 
+def main_run(bucket):
+    """(metric, run) that a player's line shows: the role's main number, or else any number found."""
+    metric = bucket["primaryMetric"]
+    if bucket["metrics"].get(metric):
+        return metric, bucket["metrics"][metric]
+    return next(((m, run) for m, run in bucket["metrics"].items() if run), (metric, None))
+
+
+def _empty(coverage):
+    """The dungeons without any runs in the addon's file."""
+    return {int(d) for d, c in coverage.items() if not c["runs"]}
+
+
 def build_dungeon_lines(records_by_player_role):
     """Turns merged per-(player, role) runs into compact pipe-delimited lines for Lua."""
     lines = []
     for (player_key, role), bucket in sorted(records_by_player_role.items()):
-        main_metric = bucket["primaryMetric"]
-        main = bucket["metrics"].get(main_metric)
-        if not main:
-            # Fallback to whichever metric was found if the primary had no runs.
-            for m, run in bucket["metrics"].items():
-                main_metric, main = m, run
-                break
+        main_metric, main = main_run(bucket)
         if not main:
             continue
         extras = []
@@ -528,6 +654,10 @@ def render_lua(dungeons_data, meta):
         body = body.replace("]=]", "] =]")
         out.append(f"\t\t[{enc_id}] = [=[{body}]=],")
     out.append("\t},")
+    # What was synced and when: dungeon|spec|lowest key|highest key|Unix time.
+    out.append("\thistory = [=[" + "\n".join("|".join(map(str, row)) for row in meta.get("history") or []) + "]=],")
+    # The mobs whose damage is in the lines, per dungeon: "12923:252053,252060;12825:...".
+    out.append('\tmobs = "' + ";".join(f"{d}:" + ",".join(map(str, priority.mob_ids(d).values())) for d in dungeon_ids) + '",')
     out.append("}")
     return "\n".join(out) + "\n"
 
@@ -611,9 +741,26 @@ def read_existing_dungeons(wow_dir):
     return found
 
 
+_coverage_cache = {"key": None, "value": None}
+
+
 def dungeon_coverage(wow_dir):
-    """Per-dungeon run and spec counts currently stored in SyncedLogs.lua."""
-    existing = read_existing_dungeons(wow_dir)
+    """Per-dungeon run and spec counts currently stored in SyncedLogs.lua. The window asks every
+    1.5 seconds and the file can be 7 MB, so it's only read again after it changed."""
+    path = addon_data_path(wow_dir)
+    try:
+        st = os.stat(path) if path else None
+        key = (path, st.st_mtime_ns, st.st_size) if st else None
+    except OSError:
+        key = None
+    if key and _coverage_cache["key"] == key:
+        return _coverage_cache["value"]
+    out = _count_coverage(read_existing_dungeons(wow_dir))
+    _coverage_cache.update(key=key, value=out)
+    return out
+
+
+def _count_coverage(existing):
     out = {}
     for d in DUNGEONS:
         lines = existing.get(d["id"], [])
@@ -629,11 +776,15 @@ def dungeon_coverage(wow_dir):
 def merge_dungeon_lines(old, new, done_specs):
     """Adds a sync of some specs to a dungeon's saved lines, one line per player and role.
 
-    done_specs: the specs ("MAGE:Frost") this sync read to the end. Only their saved runs are
-    replaced. The lines don't hold the class, so a name two classes share ("Frost") is only
-    replaced when both are done."""
+    done_specs: {"MAGE:Frost": [key levels]} this sync read to the end. Only their saved runs at
+    those levels are replaced, so syncing +23 after +21-+22 adds to it. The lines don't hold the
+    class, so a name two classes share ("Frost") is only replaced where both were read."""
     done_names = {SPEC_BY_KEY[k]["spec"] for k in done_specs if k in SPEC_BY_KEY}
-    replaced = done_names - {s["spec"] for s in ALL_SPECS if s["key"] not in done_specs}
+    replaced = {}
+    for spec in ALL_SPECS:
+        if spec["spec"] in done_names:
+            levels = set(done_specs.get(spec["key"], ()))
+            replaced[spec["spec"]] = replaced.get(spec["spec"], levels) & levels
 
     def parse(line):
         f = line.split("|")
@@ -648,7 +799,7 @@ def merge_dungeon_lines(old, new, done_specs):
             who, run, spec = parse(line)
         except (IndexError, ValueError):
             continue  # damaged line
-        if spec in replaced:
+        if run[1] in replaced.get(spec, ()):
             continue
         now = merged.get(who)
         # The same key: the new run, unless its spec is still being read (numbers can be missing).
@@ -668,8 +819,12 @@ def _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True, d
     for enc_id, lines in dungeons_data.items():
         if lines:
             if done_specs is not None and merged.get(enc_id):
-                lines = merge_dungeon_lines(merged[enc_id], lines, done_specs.get(enc_id, set()))
+                lines = merge_dungeon_lines(merged[enc_id], lines, done_specs.get(enc_id, {}))
             merged[enc_id] = lines
+    if os.path.exists(priority_file()):
+        store = priority.Store(priority_file())
+        for enc_id in merged:
+            merged[enc_id] = priority.add_to_lines(enc_id, merged[enc_id], store, compute_percent)
     # Recompute totals across all kept + newly synced dungeons.
     players = set()
     total_entries = 0
@@ -682,6 +837,10 @@ def _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True, d
     meta = dict(meta)
     meta["playerCount"] = len(players)
     meta["entryCount"] = total_entries
+    if "history" not in meta:
+        hist = load_history()
+        meta["history"] = [(d, *row) for d in sorted(merged)
+                           for row in hist.ranges(str(meta.get("region", "EU")).upper(), d, same_time=True)]
     content = render_lua(merged, meta)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -691,7 +850,7 @@ def _write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True, d
 
 
 def write_synced_lua(wow_dir, dungeons_data, meta, merge_other_dungeons=True, done_specs=None):
-    """done_specs: {dungeon ID: specs read to the end}; the runs of other specs are kept.
+    """done_specs: {dungeon ID: {spec read to the end: its key levels}}; the runs of other specs are kept.
     None replaces the whole dungeon."""
     with _data_lock:
         keep_synced_data(wow_dir)  # emptied by an addon update: put it back, so this sync adds to it
@@ -721,12 +880,18 @@ class Syncer:
         self._get_client = get_client
         self._get_wow_dir = get_wow_dir
         self._log = log or (lambda msg: None)
+        self.on_rate = None  # called with Warcraft Logs' point counts each time a sync gets them
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
         self._scheduler = None
         self._manual_stop = False
         self._config = load_config()
+        self._history = load_history()
+        self._priority_cache = (None, None)
+        self._mobs_changed = 0
+        self._sequence = None
+        self._fails = 0
         last = load_last_meta()
         self._status = {
             "state": "idle",          # idle | running | waiting | done | stopped | error
@@ -746,6 +911,8 @@ class Syncer:
             "nextAutoAt": None,
             "hasCheckpoint": load_checkpoint(self._config) is not None,
             "rate": {},
+            "phase": "",              # rankings | priority
+            "points": 0,              # ranking points this sync used so far
             "outputPath": last.get("outputPath", ""),
         }
 
@@ -754,6 +921,8 @@ class Syncer:
             return json.loads(json.dumps(self._config))
 
     def set_config(self, cfg):
+        if not self._history.exists and self._history.data:
+            self._history.save()  # it was filled from the settings of the last sync, which change now
         saved = save_config(cfg)
         with self._lock:
             if saved.get("autoEveryHours") != self._config.get("autoEveryHours"):
@@ -779,14 +948,183 @@ class Syncer:
             st = dict(self._status)
             st["nextAutoAt"] = self._compute_next_auto(cfg, st)
         db_limit = (st.get("rate") or {}).get("databaseLimitPerHour")
+        coverage = dungeon_coverage(self._get_wow_dir())
+        wanted = levels_to_sync(cfg, self._history, cfg["refreshHours"], _empty(coverage))
+        selected = len(cfg["dungeons"]) * len(cfg["specs"])
         return {
             "config": cfg,
             "status": st,
-            "estimate": estimate_cost(cfg, db_limit),
-            "coverage": dungeon_coverage(self._get_wow_dir()),
+            "sequence": self._sequence_status(st),
+            "estimate": self.estimate(cfg, db_limit, coverage),
+            "coverage": coverage,
+            "history": self._history.overview(cfg["region"], [
+                d["id"] for d in DUNGEONS if coverage[str(d["id"])]["runs"]]),
+            "toSync": {"specs": len(wanted), "of": selected,
+                       "levels": sorted({key for levels in wanted.values() for key in levels})},
+            "priority": self._priority_status(cfg, st.get("rate") or {}),
             "dungeons": DUNGEONS,
             "specs": ALL_SPECS,
         }
+
+    def estimate(self, cfg, db_limit=None, coverage=None):
+        """What Sync Now would cost with these settings."""
+        coverage = coverage or dungeon_coverage(self._get_wow_dir())
+        return estimate_cost(cfg, db_limit, wanted=levels_to_sync(
+            cfg, self._history, cfg["refreshHours"], _empty(coverage)))
+
+    def _priority_per_hour(self, rate):
+        """Runs per hour: the points allow so many, and Warcraft Logs' speed too."""
+        return min(3600 / priority.SECONDS_PER_RUN, usable_per_hour(
+            rate.get("limitPerHour") or 1000, self._config["hourShare"], PRIORITY_RESERVE) / priority.RUN_COST)
+
+    def _sequence_status(self, st):
+        """For the window, while a sync runs: which hour it's in, how many are left, when it's done."""
+        if st["state"] not in ("running", "waiting"):
+            return None
+        rate, total, done = st.get("rate") or {}, st["total"], st["completed"]
+        part = (self._sequence or {}).get("part", 1)
+        share, points = self._config["hourShare"], None
+        if st["phase"] == "priority":
+            runs = total - done
+            need, seconds = runs * priority.RUN_COST, runs * priority.SECONDS_PER_RUN
+            usable = usable_per_hour(rate.get("limitPerHour") or 1000, share, PRIORITY_RESERVE)
+            spent = rate.get("pointsSpentThisHour") or 0
+        elif st["phase"] == "rankings" and total and rate.get("databaseLimitPerHour"):
+            points = (self._sequence or {}).get("points") or 0
+            if done >= total / 10:  # what the lists cost so far says more than the estimate
+                points = st["points"] * total / done
+            points = need = max(0, points - st["points"])
+            seconds = need * SECONDS_PER_POINT
+            usable = usable_per_hour(rate["databaseLimitPerHour"], share, DB_RESERVE)
+            spent = rate.get("databasePointsSpentThisHour") or 0
+        else:
+            return None
+        now = time.time()
+        waiting = st["state"] == "waiting" and st["retryAt"]
+        room = 0 if waiting else max(0, usable - spent)
+        # How many more hourly resets it needs, and the work left after the last one.
+        resets = math.ceil(max(0, need - room) / usable)
+        if waiting:
+            resets = max(1, resets)
+        last = (need - room - (resets - 1) * usable) / need if resets and need else 1
+        first_reset = st["retryAt"] if waiting else now + (rate.get("pointsResetIn") or 3600)
+        done_at = first_reset + (resets - 1) * 3600 + seconds * last if resets else now + seconds
+        done_at = max(done_at, now + seconds)  # Warcraft Logs' own speed can be the slower limit
+        return {"phase": st["phase"], "part": part, "parts": part + resets,
+                "pointsLeft": None if points is None else round(points), "doneAt": int(done_at)}
+
+    def _update_sequence(self, **kwargs):
+        if self._sequence and not self._stop.is_set():
+            self._sequence.update(kwargs)
+            save_sequence(self._sequence)
+
+    def _priority_status(self, cfg, rate):
+        """For the window: how many runs still need their priority damage, and about how long that takes."""
+        mobs = {str(d["id"]): priority.choices(d["id"]) for d in DUNGEONS}
+        mine = {"mobs": mobs, "changed": [int(d) for d in priority.custom()]}
+        if not cfg["priorityKey"]:
+            return {**mine, "left": None}
+        path = addon_data_path(self._get_wow_dir())
+        try:
+            stamp = os.stat(path).st_mtime_ns if path else None
+        except OSError:
+            stamp = None
+        key = (stamp, cfg["priorityKey"], tuple(cfg["dungeons"]))
+        if self._priority_cache[0] != key:
+            runs, unknown = self._priority_runs(cfg)
+            self._priority_cache = (key, (len(runs), unknown))
+        left, unknown = self._priority_cache[1]
+        per_hour = self._priority_per_hour(rate)
+        return {**mine, "left": left, "unlinked": unknown, "hours": round(left / per_hour, 1)}
+
+    def _priority_runs(self, cfg):
+        """[(dungeon ID, code, fight)] still to fetch, the highest keys first, and how many synced
+        runs have no link to their log yet."""
+        store = priority.Store(priority_file())
+        found, unknown = [], 0
+        for d_id, lines in read_existing_dungeons(self._get_wow_dir()).items():
+            if d_id not in cfg["dungeons"]:
+                continue
+            runs, no_link = priority.missing_runs(d_id, lines, store, cfg["priorityKey"])
+            unknown += no_link
+            found += [(-key, d_id, code, fight) for (code, fight), key in runs.items()]
+        return [run[1:] for run in sorted(found)], unknown
+
+    def _fill_priority(self, cfg, client, wow_dir):
+        """Fetches priority damage for the synced runs, the highest keys first. What was fetched is
+        kept at once, so stopping loses nothing. Returns (all fetched, runs fetched now)."""
+        store = priority.Store(priority_file())
+        runs, _ = self._priority_runs(cfg)
+        total, done, written = len(runs), 0, time.time()
+        self._set(total=total, completed=0, phase="priority")
+
+        def write():
+            meta = dict(load_last_meta())
+            write_synced_lua(wow_dir, {}, meta)
+
+        try:
+            while runs and not self._stop.is_set():
+                level = self._config["priorityKey"]
+                if level and level != cfg["priorityKey"]:  # changed in the window meanwhile
+                    cfg = {**cfg, "priorityKey": level}
+                    runs, _ = self._priority_runs(cfg)
+                    total = done + len(runs)
+                    self._update_sequence(config=cfg)
+                    continue
+                self._set(state="running", completed=done, total=total,
+                          message=f"Boss and priority damage for +{cfg['priorityKey']} and up: {done:,} of {total:,} runs")
+                batch = runs[:priority.RUNS_PER_REQUEST]
+                try:
+                    rate = priority.fetch(client, store, batch)
+                except (wcl.RateLimited, wcl.DatabaseLimit):
+                    write()
+                    try:
+                        rate = client.rate_limit()
+                    except wcl.WCLError:
+                        rate = {}
+                    self._wait_reset(rate.get("pointsResetIn") or 300)
+                    continue
+                except wcl.WCLError as e:
+                    if not self._wait_retry(e):
+                        raise
+                    continue
+                self._fails = 0
+                del runs[:len(batch)]
+                done += len(batch)
+                if rate:
+                    self._set(rate=rate)
+                limit = rate.get("limitPerHour") or 0
+                if runs and limit and (rate.get("pointsSpentThisHour") or 0) >= usable_per_hour(
+                        limit, self._config["hourShare"], PRIORITY_RESERVE):
+                    write()
+                    self._wait_reset(rate.get("pointsResetIn") or 300)
+                elif time.time() - written > 600:
+                    write()
+                    written = time.time()
+        finally:
+            if done:
+                write()
+        return not runs, done
+
+    def mobs_changed(self):
+        """Other priority mobs were chosen: works the synced numbers out again, without new requests.
+        Waits a moment, so that ticking five boxes writes the file once."""
+        self._mobs_changed = time.time()
+
+        def later():
+            mark = self._mobs_changed
+            time.sleep(2)
+            wow_dir = self._get_wow_dir()
+            if mark != self._mobs_changed or not wow_dir or not os.path.exists(priority_file()):
+                return
+            while self._status["state"] in ("running", "waiting"):
+                time.sleep(2)  # the sync writes the same file
+            try:
+                write_synced_lua(wow_dir, {}, dict(load_last_meta()))
+                self._log("Priority damage worked out again for the mobs you chose. Reload WoW (/reload) to load.")
+            except Exception as e:
+                self._log(f"Could not update priority damage: {e}")
+        threading.Thread(target=later, daemon=True).start()
 
     def start_scheduler(self):
         """Runs in the background to trigger automatic hourly/daily syncs and resume unfinished passes."""
@@ -808,6 +1146,17 @@ class Syncer:
                     busy = self._thread is not None and self._thread.is_alive()
                     manual_stop = self._manual_stop
                     last_done = self._status.get("lastCompletedAt") or self._status.get("lastSyncedAt") or 0
+                    if not busy and not manual_stop and load_sequence() and self._get_wow_dir():
+                        hours, unfinished = 0, True
+                    else:
+                        unfinished = False
+                if unfinished:
+                    try:
+                        wcl.load_credentials()
+                        self._log("Going on with the unfinished sync...")
+                        self.start(go_on=True)
+                    except wcl.MissingCredentials:
+                        pass
                 if hours > 0 and not busy and not manual_stop:
                     has_cp = load_checkpoint(cfg) is not None
                     due = has_cp or (time.time() - last_done >= hours * 3600)
@@ -818,19 +1167,27 @@ class Syncer:
                             due = False
                     if due:
                         self._log("Starting automatic sync...")
-                        self.start(resume=True)
+                        # Its interval already says how old the data can get: read everything selected.
+                        self.start(resume=True, refresh_hours=-1)
             except Exception:
                 pass
             time.sleep(30)
 
-    def start(self, cfg=None, resume=True, only_dungeons=None):
+    def start(self, cfg=None, resume=True, only_dungeons=None, refresh_hours=None, priority_only=False, go_on=False):
+        """refresh_hours: see REFRESH_CHOICES; None = the window's setting.
+        priority_only: no leaderboards, just the priority damage of runs already synced.
+        go_on: the unfinished sync of the last time the app ran, with the settings it was started with."""
         if cfg is not None:
             self.set_config(cfg)
         with self._lock:
             if self._thread and self._thread.is_alive():
                 return False
+            seq = load_sequence() if go_on else None
+            if go_on and not seq:
+                return False
             self._stop.clear()
             self._manual_stop = False
+            self._fails = 0
             self._status.update({
                 "state": "running",
                 "message": "Starting sync...",
@@ -838,13 +1195,40 @@ class Syncer:
                 "total": 0,
                 "pagesFetched": 0,
                 "retryAt": None,
+                "phase": "",
+                "points": 0,
             })
-            self._thread = threading.Thread(target=self._run, args=(resume, only_dungeons), daemon=True)
+            self._thread = threading.Thread(
+                target=self._run_sequence, args=(seq, resume, only_dungeons, refresh_hours, priority_only), daemon=True)
             self._thread.start()
             return True
 
+    def _run_sequence(self, seq, resume, only_dungeons, refresh_hours, priority_only):
+        """One sync, however many hours it takes. When the app quits halfway, this thread just ends
+        and the file stays: the scheduler goes on with it the next time."""
+        try:
+            if seq:
+                self._sequence = seq
+                self._run(refresh_hours=seq.get("refreshHours", -1), priority_only=seq.get("priorityOnly", False), cfg=seq["config"])
+                return
+            cfg = self.config()
+            chosen = cfg["refreshHours"] if refresh_hours is None else refresh_hours
+            if only_dungeons:
+                valid = {d["id"] for d in DUNGEONS}
+                cfg["dungeons"] = [int(d) for d in only_dungeons if int(d) in valid]
+            self._sequence = {"config": cfg, "refreshHours": chosen, "priorityOnly": priority_only, "part": 1, "points": 0}
+            self._update_sequence()
+            self._run(resume, only_dungeons, refresh_hours, priority_only)
+        except Exception as e:
+            self._set(state="error", message=str(e))
+            self._log(f"Sync failed: {e}")
+        finally:
+            save_sequence(None)
+            self._sequence = None
+
     def stop(self):
         self._stop.set()
+        save_sequence(None)  # stopped by hand: not started again by itself
         with self._lock:
             self._manual_stop = True
             if self._status["state"] in ("running", "waiting"):
@@ -853,17 +1237,62 @@ class Syncer:
     def _set(self, **kwargs):
         with self._lock:
             self._status.update(kwargs)
+        if kwargs.get("rate") and self.on_rate:
+            self.on_rate(kwargs["rate"])
 
     def _wait_reset(self, seconds):
         until = time.time() + max(5, int(seconds)) + 5
         self._set(state="waiting", retryAt=until,
-                  message=f"Hourly Warcraft Logs limit reached — resuming at {time.strftime('%H:%M', time.localtime(until))}")
+                  message=f"This hour's points are used. The next part starts at {time.strftime('%H:%M', time.localtime(until))}.")
+        self._sleep_until(until)
+        self._set(retryAt=None)
+        self._update_sequence(part=(self._sequence or {}).get("part", 1) + 1)
+
+    def _wait_retry(self, error):
+        """Warcraft Logs can't be reached, or gave an error: waits, and says whether to try again.
+        A lost connection is tried until it's back; anything else three times."""
+        self._fails += 1
+        if isinstance(error, wcl.MissingCredentials) or (
+                self._fails > 3 and not isinstance(error, wcl.ServiceUnavailable)):
+            return False
+        until = time.time() + min(900, 30 * 2 ** min(self._fails, 5))
+        self._log(f"Sync: {error}. Trying again at {time.strftime('%H:%M', time.localtime(until))}.")
+        self._set(state="waiting", retryAt=until,
+                  message=f"{error}. Trying again at {time.strftime('%H:%M', time.localtime(until))}.")
+        self._sleep_until(until)
+        self._set(retryAt=None)
+        return True
+
+    def _sleep_until(self, until):
         while time.time() < until and not self._stop.is_set():
             time.sleep(1)
-        self._set(retryAt=None)
 
-    def _run(self, resume=True, only_dungeons=None):
-        cfg = self.config()
+    def _finish_with_priority(self, cfg, client, wow_dir, message):
+        """The end of a sync: the priority damage of the synced runs, when that's on."""
+        if cfg["priorityKey"]:
+            self._update_sequence(priorityOnly=True)  # the leaderboards are done
+            try:
+                finished, fetched = self._fill_priority(cfg, client, wow_dir)
+            except Exception as e:
+                self._log(f"Boss and priority damage stopped: {e}")
+                self._set(state="error", message=f"{message} Boss and priority damage stopped: {e}".strip())
+                return
+            left, unlinked = self._priority_runs({**cfg, "priorityKey": self._config["priorityKey"] or cfg["priorityKey"]})
+            if not finished:
+                self._set(state="stopped", message=f"{message} Boss and priority damage paused - {len(left):,} runs left.".strip())
+                return
+            if fetched:
+                message = f"{message} Boss and priority damage added for {fetched:,} runs. Reload WoW (/reload) to load.".strip()
+            message = message or "Boss and priority damage is up to date."
+            if unlinked:
+                message += f" {unlinked:,} runs were synced before PugLogs kept the link to their log: sync them once more."
+        self._set(state="done", message=message)
+
+    def _run(self, resume=True, only_dungeons=None, refresh_hours=None, priority_only=False, cfg=None):
+        cfg = cfg or self.config()
+        chosen = refresh_hours is None  # started from the window, with its setting
+        if chosen:
+            refresh_hours = cfg["refreshHours"]
         if only_dungeons:
             valid = {d["id"] for d in DUNGEONS}
             cfg["dungeons"] = [int(d) for d in only_dungeons if int(d) in valid]
@@ -878,13 +1307,27 @@ class Syncer:
             self._set(state="error", message=f"Warcraft Logs API key needed: {e}")
             return
 
+        if priority_only:
+            self._finish_with_priority(cfg, client, wow_dir, "")
+            return
+
+        cp = load_checkpoint(cfg) if resume else None
+        if cp and chosen and cp.get("refreshHours", -1) != refresh_hours:
+            cp = None  # another choice than the paused sync; what that one finished is in the history
+        if cp:
+            refresh_hours = cp.get("refreshHours", -1)  # finish the sync that was paused, as it was started
+        if cp and cp.get("levels"):
+            wanted = {(d, spec): keys for d, spec, keys in cp["levels"]}
+        else:
+            wanted = levels_to_sync(cfg, self._history, refresh_hours, _empty(dungeon_coverage(wow_dir)))
+
         # Build the list of (dungeon, spec, metric) streams to scan from minKey upward.
         all_streams = []
         dungeon_names = {d["id"]: d["name"] for d in DUNGEONS}
         for dungeon_id in cfg["dungeons"]:
             for spec_key in cfg["specs"]:
                 spec = SPEC_BY_KEY.get(spec_key)
-                if not spec:
+                if not spec or (dungeon_id, spec_key) not in wanted:
                     continue
                 m_order = role_metrics(cfg, spec["role"])
                 for metric in m_order:
@@ -895,13 +1338,20 @@ class Syncer:
                         "spec": spec,
                         "metric": metric,
                         "metricOrder": m_order,
+                        "keys": wanted[dungeon_id, spec_key],
                     })
 
+        if not all_streams and refresh_hours >= 0 and any(
+                role_metrics(cfg, SPEC_BY_KEY[k]["role"]) for k in cfg["specs"]) and cfg["dungeons"]:
+            clear_checkpoint()
+            self._set(completed=0, total=0, hasCheckpoint=False)
+            self._finish_with_priority(cfg, client, wow_dir,
+                                       "Everything selected is already synced. Nothing was read again.")
+            return
         if not all_streams:
             self._set(state="error", message="Nothing selected to sync — pick at least one dungeon, spec and metric.")
             return
 
-        cp = load_checkpoint(cfg) if resume else None
         if cp:
             done_streams = set(cp.get("doneStreams") or [])
             collected, unique_players = restore_collected(cfg, cp)
@@ -915,15 +1365,19 @@ class Syncer:
             unique_players = set()
             streams = all_streams
             completed = 0
-            self._log(f"Sync started: {len(cfg['dungeons'])} dungeons, {len(cfg['specs'])} specs, keys +{cfg['minKey']}+")
+            self._log(f"Sync started: {len(all_streams)} lists in {len({s['dungeonId'] for s in all_streams})} dungeons, "
+                      f"keys {key_range_label(cfg['minKey'], cfg['maxKey'])}")
 
         range_text = key_range_label(cfg["minKey"], cfg["maxKey"])
-        self._set(total=len(all_streams), completed=completed, pagesFetched=0,
+        # What's left to read, plus what a paused sync used before.
+        used = float(cp.get("pointsUsed") or 0) if cp else 0
+        self._update_sequence(points=used + (1 - completed / len(all_streams)) * estimate_cost(cfg, wanted=wanted)["estimatedPoints"])
+        self._set(total=len(all_streams), completed=completed, pagesFetched=0, phase="rankings", points=used,
                   players=len(unique_players), hasCheckpoint=bool(cp),
                   message=f"Syncing {len(all_streams)} dungeon/spec lists (keys {range_text})...")
 
         pages_fetched = 0
-        points_used = float(cp.get("pointsUsed") or 0) if cp else 0
+        points_used = used
         last_db_spent = None
         costs = load_costs()
         cost_pages = costs.setdefault("pages", {})
@@ -958,7 +1412,19 @@ class Syncer:
             for d_id in collected:
                 unread = {s["spec"]["key"] for s in all_streams
                           if s["dungeonId"] == d_id and s["streamId"] not in done_streams}
-                done_specs[d_id] = {s["spec"]["key"] for s in all_streams if s["dungeonId"] == d_id} - unread
+                done_specs[d_id] = {s["spec"]["key"]: s["keys"] for s in all_streams
+                                    if s["dungeonId"] == d_id and s["spec"]["key"] not in unread}
+            # The history and the links to the logs first: both go into the file too.
+            for s in just_done:
+                for key in s["keys"]:
+                    self._history.mark(cfg["region"], s["dungeonId"], s["spec"]["key"], s["metric"], key, key, s["at"])
+            just_done.clear()
+            self._history.save()
+            shown = [(d_id, player_key, ROLE_CODES[role], run["runTime"], run["specKey"], run["code"], run["fight"])
+                     for d_id, bucket_map in collected.items() for (player_key, role), slot in bucket_map.items()
+                     for run in [main_run(slot)[1]] if run and run.get("code") and run.get("fight") is not None]
+            if shown:
+                priority.Store(priority_file()).add_shown(shown)
             path, merged_players, merged_entries = write_synced_lua(
                 wow_dir, dungeons_lines, meta, done_specs=done_specs)
             meta["playerCount"] = merged_players
@@ -968,7 +1434,8 @@ class Syncer:
             if finished:
                 clear_checkpoint()
             else:
-                save_checkpoint(cfg, done_streams, collected, points_used)
+                save_checkpoint(cfg, done_streams, collected, points_used, refresh_hours, wanted,
+                                {item["streamId"]: item["bracket"] for item in active})
             self._set(players=merged_players, entries=merged_entries,
                       lastSyncedAt=meta["syncedAt"],
                       lastCompletedAt=meta["completedAt"],
@@ -979,10 +1446,13 @@ class Syncer:
             return path, merged_entries
 
         # Active streams being scanned in small batches so requests stay fast.
-        # Each stream starts at bracket = minKey - 1, page = 1, and advances bracket by bracket
+        # A key level is bracket + 1. Each stream goes through its own key levels, lowest first,
         # until a bracket returns 0 rankings.
         active = []
+        just_done = []  # lists read to the end since the last write, with the time
         pending_iter = iter(streams)
+        positions = (cp or {}).get("positions") or {}  # where a paused sync was in the lists it was reading
+        written = time.time()
 
         def refill_active():
             while len(active) < BATCH_SIZE:
@@ -992,7 +1462,7 @@ class Syncer:
                     break
                 active.append({
                     **s,
-                    "bracket": cfg["minKey"] - 1,
+                    "bracket": positions[s["streamId"]] if positions.get(s["streamId"], -1) + 1 in s["keys"] else s["keys"][0] - 1,
                     "page": 1,
                     "bracketRuns": [],
                 })
@@ -1024,6 +1494,9 @@ class Syncer:
                     "amount": float(r.get("amount") or 0),
                     "percent": pct,
                     "spec": item["spec"]["spec"],
+                    "specKey": item["spec"]["key"],
+                    "code": (r.get("report") or {}).get("code"),
+                    "fight": (r.get("report") or {}).get("fightID"),
                     "runTime": int(round((r.get("startTime") or 0) / 1000)),
                 }
                 slot = d_map.setdefault((player_key, role), {
@@ -1065,10 +1538,13 @@ class Syncer:
                 except wcl.WCLError as e:
                     if unique_players:
                         flush_to_disk()
+                    if self._wait_retry(e):
+                        continue
                     self._set(state="error", message=str(e))
                     self._log(f"Sync error: {e}")
                     return
 
+                self._fails = 0
                 rate = data.get("rateLimitData") or {}
                 world = data.get("worldData") or {}
                 pages_fetched += len(active)
@@ -1096,12 +1572,14 @@ class Syncer:
                         ck = f"{cfg['region']}:{item['dungeonId']}:{item['spec']['key']}:{key_lvl}"
                         cost_pages[ck] = item["page"]
                         finish_bracket(item)
-                        if not rankings or item["bracket"] + 1 >= cfg["maxKey"]:
-                            # This stream reached maxKey or the top key level with logged runs.
+                        later = [key for key in item["keys"] if key > key_lvl]
+                        if not rankings or not later:
+                            # This stream reached its last key level or the top key level with logged runs.
                             done_streams.add(item["streamId"])
+                            just_done.append({**{k: item[k] for k in ("dungeonId", "spec", "metric", "keys")}, "at": time.time()})
                             completed += 1
                         else:
-                            item["bracket"] += 1
+                            item["bracket"] = later[0] - 1
                             item["page"] = 1
                             item["bracketRuns"] = []
                             next_active.append(item)
@@ -1116,6 +1594,7 @@ class Syncer:
                     completed=completed,
                     pagesFetched=pages_fetched,
                     players=len(unique_players),
+                    points=points_used,
                     rate=rate,
                     message=f"{detail} ({completed}/{len(all_streams)} lists, {len(unique_players):,} players)",
                 )
@@ -1125,23 +1604,29 @@ class Syncer:
                 db_spent = rate.get("databasePointsSpentThisHour") or 0
                 pt_limit = rate.get("limitPerHour") or 0
                 pt_spent = rate.get("pointsSpentThisHour") or 0
-                if active and ((db_limit and db_spent >= db_limit - DB_RESERVE)
-                               or (pt_limit and pt_spent >= pt_limit - POINTS_RESERVE)):
+                share = self._config["hourShare"]
+                if active and ((db_limit and db_spent >= usable_per_hour(db_limit, share, DB_RESERVE))
+                               or (pt_limit and pt_spent >= usable_per_hour(pt_limit, share, POINTS_RESERVE))):
                     if unique_players or done_streams:
                         flush_to_disk(finished=False)
+                        written = time.time()
                     self._wait_reset(rate.get("pointsResetIn") or 300)
+                elif active and time.time() - written > 180:  # quitting the app loses three minutes at most
+                    flush_to_disk(finished=False)
+                    written = time.time()
 
             finished = not self._stop.is_set()
             path, total_entries = flush_to_disk(finished=finished)
             if not finished:
                 self._set(state="stopped",
-                          message=f"Paused — saved {len(unique_players):,} players ({completed}/{len(all_streams)} lists). Click Sync Now to resume.")
+                          message=f"Paused — saved {len(unique_players):,} players ({completed}/{len(all_streams)} lists). Click Resume Sync to go on.")
                 self._log(f"Sync paused: saved {len(unique_players)} players ({completed}/{len(all_streams)} lists) to {path}")
             else:
                 pts = f", {int(round(points_used)):,} points" if points_used else ""
-                self._set(state="done", completed=len(all_streams),
-                          message=f"Synced {len(unique_players):,} players ({total_entries:,} runs, keys {range_text}{pts}). Reload WoW (/reload) to load.")
                 self._log(f"Sync done: {len(unique_players)} players ({total_entries} runs) -> {path}")
+                self._set(completed=len(all_streams))
+                self._finish_with_priority(cfg, client, wow_dir,
+                    f"Synced {len(unique_players):,} players ({total_entries:,} runs, keys {range_text}{pts}). Reload WoW (/reload) to load.")
         except Exception as e:
             self._set(state="error", message=str(e))
             self._log(f"Sync failed: {e}")

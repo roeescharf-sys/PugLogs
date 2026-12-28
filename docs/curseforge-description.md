@@ -38,6 +38,17 @@ You can use the app in two ways:
 3. In WoW, type `/reload`.
 4. Turn off live lookups in `/pl opt`. You can close the app now.
 
+- **Already synced** shows for each dungeon which keys and specs you have, and from when. With
+  **Keys you already synced** set to Skip, a sync only reads the key levels that are missing. If you
+  have +21 and +22 and now want +20 and +23, it reads only +20 and +23.
+- **Large syncs run over many hours.** The app uses the points of one hour, waits for the reset and
+  goes on, also after you close and open the app. **Use each hour** keeps a half or three quarters of
+  your points free for live lookups.
+- **Boss and priority damage** (optional, off by default): after a sync, the app also reads the damage
+  that each player did to each enemy in the logged runs. Tooltips then show the DPS **in the boss
+  fights** and the **Priority DPS**, which is the damage to important trash mobs. You choose from
+  which key level, and you can change the list of priority mobs for each dungeon. This takes about
+  3 ordinary points and 1 second per run. Runs from a sync before version 0.11 need one more sync first.
 - **Auto-sync** repeats the sync every hour, every 6 or 12 hours, or once a day while the app is
   open. Type `/reload` to load the new data.
 - Synced data holds **logged runs in the key levels you chose**. For anyone else, the addon shows
@@ -48,6 +59,29 @@ You can use the app in two ways:
   the synced data with an empty file. The app keeps a copy and puts it back within a minute. Then
   type `/reload` in WoW.
 - Raids aren't part of the sync. They need live lookups.
+
+---
+
+## Groups you want to join
+
+Hover a group in the Group Finder to see the runs of its **leader** and its members in that dungeon,
+before you apply. This uses your synced data and your saved lookups. WoW gives the members without
+their realm, so PugLogs finds them by name and class. If several players have the same name, the
+tooltip says so.
+
+## Find any player
+
+The panel has a **Search** tab. Type a name, or only the start of it, to see that player's runs in
+every dungeon. They do not have to be in your group or your applicants. `/pl find Name-Realm` and
+**Show runs** in the right-click menu do the same. If the player is not in your data and live lookups
+are on, click **Load** next to a dungeon to look them up.
+
+## Damage to single mobs
+
+Click **Mobs** in the panel (or type `/pl mobs`) and tick the mobs that matter to you, for example
+Brutal Overseer in Voidscar Arena. Tooltips then show how much damage each player did to that mob in
+their run. You can choose from the priority mobs that are ticked in the app, and Boss and priority
+damage must be on.
 
 ---
 
@@ -67,6 +101,8 @@ Looked up today
 - **DPS, or HPS for healers**, with the **percentile** Warcraft Logs shows on the log (same spec,
   same key level), in Warcraft Logs' colours. In the app you choose DPS, HPS and **Boss DPS**
   (damage to bosses only) for each role, in any combination - a tank's DPS and HPS, for example.
+  This Boss DPS from Warcraft Logs is divided by the time of the whole run, so it is much lower than
+  the DPS in a boss fight. **Boss and priority damage** shows the DPS in the boss fights.
 - **The right run:** runs in the role they applied as come first. You get their highest timed run (the
   best percentile if they timed that level more than once); if nothing is timed, their highest run, marked as over time. The date of the run is shown too.
 - **Higher runs over time:** if they finished a higher key but didn't time it, you see that run in
@@ -188,10 +224,12 @@ dungeon (or your raid and difficulty). Press Cmd+C / Ctrl+C and paste it in your
   itself within seconds. Click a key level to open that exact log, click a name for their Warcraft
   Logs page.
 - **Sort** (applied order, role, rating, log) and its own **filters**.
-- **Settings:** how long to keep lookups, DPS/HPS/Boss DPS per role, coloured names, spec icons.
+- **Settings:** how long to keep lookups, DPS/HPS/Boss DPS per role, boss and priority damage for live
+  lookups, coloured names, spec icons.
 - **Sync to WoW**, with an estimate of the time and the number of synced runs per dungeon.
-- A **meter of your Warcraft Logs API use** with the time until it resets. **Keep on top** floats
-  the window over WoW (windowed mode).
+- **Two meters of your Warcraft Logs API use**, with the time until they reset: **Ranking points** for
+  lookups and leaderboards, and **Ordinary points** for boss and priority damage. **Keep on top**
+  floats the window over WoW (windowed mode).
 - **Installs and updates the addon** for you, and tells you when a new version is out (with the
   Windows installer or the Mac app, "Update Now" installs it).
 - Light and dark, following your system.
@@ -227,11 +265,14 @@ resets.
 | `/pl opt` | Settings, filters, My players options and the app download link |
 | `/pl panel` | Open the applicant panel |
 | `/pl players` | Open your saved players |
+| `/pl find Name-Realm` | A player's runs in every dungeon |
+| `/pl synced` | What you synced, and when |
+| `/pl mobs` | Choose the mobs whose damage you want to see |
 | `/pl paste` | Open the paste box (when your group isn't listed) |
 | `/pl Name-Realm [dungeon]` | Link to a player's logs |
 
 Everything else is a button: **Paste logs** in the Group Finder, **Check logs**, **Look up logs
-again** and **Add to my players...** in the right-click menu.
+again**, **Show runs** and **Add to my players...** in the right-click menu.
 
 ## Good to know
 

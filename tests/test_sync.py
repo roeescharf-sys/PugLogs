@@ -8,7 +8,9 @@ sys.path.insert(0, os.path.join(ROOT, "companion"))
 
 import sync
 
-sync.BACKUP_FILE = os.path.join(tempfile.mkdtemp(), "synced-logs.lua")  # not the real one
+_tmp = tempfile.mkdtemp()  # not the real files
+sync.BACKUP_FILE = os.path.join(_tmp, "synced-logs.lua")
+sync.STATE_FILE = os.path.join(_tmp, "sync-state.json")  # (priority.db is beside it)
 
 
 def test_helpers():

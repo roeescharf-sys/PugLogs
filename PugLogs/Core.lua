@@ -90,10 +90,8 @@ function ns.FindDungeonByName(text)
 	end
 end
 
--- The dungeon of your own active Group Finder listing, if any.
-function ns.GetListingDungeon()
-	local entry = C_LFGList.GetActiveEntryInfo()
-	local activityID = entry and entry.activityIDs and entry.activityIDs[1]
+-- The dungeon of a Group Finder activity (your own listing, or a group in the search results).
+function ns.DungeonFromActivity(activityID)
 	if not activityID or ns.IsSecret(activityID) then
 		return nil
 	end
@@ -111,6 +109,12 @@ function ns.GetListingDungeon()
 			end
 		end
 	end
+end
+
+-- The dungeon of your own active Group Finder listing, if any.
+function ns.GetListingDungeon()
+	local entry = C_LFGList.GetActiveEntryInfo()
+	return ns.DungeonFromActivity(entry and entry.activityIDs and entry.activityIDs[1])
 end
 
 -- The dungeon of the keystone in your bags, if any.
@@ -298,8 +302,11 @@ end
 local function PrintHelp()
 	ns.Print("Commands:")
 	print("  /pl opt  - settings: live lookups, filters and the applicant panel")
-	print("  /pl panel  - open the PugLogs panel (applicants and my players)")
+	print("  /pl panel  - open the PugLogs panel (applicants, my players and search; drag it to move it)")
 	print("  /pl players  - your saved players (Good / Okay / Avoid, with notes)")
+	print("  /pl find Name-Realm  - a player's runs in every dungeon (also just the start of a name)")
+	print("  /pl synced  - what you synced from Warcraft Logs, and when")
+	print("  /pl mobs  - choose the mobs whose damage you want to see in tooltips")
 	print("  /pl Name-Realm [dungeon]  - link to a player's logs")
 	print("  Or right-click an applicant or group member and choose \"Check logs\".")
 end
@@ -329,6 +336,12 @@ SlashCmdList.PUGLOGS = function(msg)
 		else
 			ns.Print("My players needs a full restart of WoW after updating PugLogs (/reload isn't enough).")
 		end
+	elseif msg:lower() == "synced" or msg:lower() == "find" then
+		ns.OpenSearch("")
+	elseif msg:lower():match("^find%s") then
+		ns.OpenSearch(msg:sub(6))
+	elseif msg:lower() == "mobs" then
+		ns.OpenMobMenu()
 	elseif msg == "opt" then
 		ns.OpenFilters()
 	elseif msg == "paste" then

@@ -12,10 +12,12 @@ counted locally.
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 
 import payload
+import priority
 import wcl
 
 CACHE_FILE = os.path.expanduser("~/.config/puglogs/cache.json")
@@ -111,6 +113,27 @@ def set_metrics(by_role):
         METRICS[role] = [m for m in ALL_METRICS if m in (by_role.get(role) or [])]
 
 
+PRIORITY = False  # also look up boss-fight DPS and priority damage (the window's setting)
+PRIORITY_FILE = os.path.expanduser("~/.config/puglogs/priority.db")  # shared with the sync
+
+
+def set_priority(on):
+    global PRIORITY
+    PRIORITY = bool(on)
+
+
+def fill_priority(found, store=None):
+    """Works out a result's boss-fight and priority DPS from the run we kept (also after the player
+    chose other priority mobs)."""
+    run = (found or {}).get("featured") or {}
+    if run.get("priorityFor"):
+        encounter_id, name = run["priorityFor"]
+        kept = (store or priority.Store(PRIORITY_FILE)).run(*run["report"])
+        run["bossFight"], run["priority"] = priority.numbers(encounter_id, kept, name, run["duration"] / 1000)
+        names = {i: mob for mob, i in priority.mob_ids(encounter_id).items()}
+        run["mobs"] = [[i, names[i], total] for i, total in (priority.mob_damage(encounter_id, kept, name) or {}).items()]
+
+
 def metrics_for(member):
     """The numbers to fetch for this member, the main one first: healing for healers when
     it's wanted, damage for everyone else, then damage to bosses. Empty = not looked up."""
@@ -194,6 +217,11 @@ class Lookup:
         if force or time.time() - self._rate_checked >= RATE_CHECK_EVERY:
             self._set_rate(self.client.rate_limit())
         return self.estimated_rate()
+
+    def share_rate(self, rate):
+        """Point counts that a sync got from Warcraft Logs: lookups and the window use the same ones."""
+        if rate.get("limitPerHour") and rate.get("pointsResetIn") is not None:
+            self._set_rate({**self.rate, **rate})
 
     def _set_rate(self, rate):
         with self._rate_lock:
@@ -331,9 +359,31 @@ class Lookup:
         if not found and other is not None:
             # Warcraft Logs only has another character's runs under this name: no logs for this one.
             return {"otherClass": payload.CLASS_NAMES.get(other, "")}
+        if found and PRIORITY:
+            self._add_priority(found, member, encounter_id)
         if found and any(m not in runs for m in metrics):
             found["partial"] = True  # an extra number was left out (hourly limit): fetch it after the reset
         return found
+
+    def _add_priority(self, found, member, encounter_id):
+        """Adds "bossFight" and "priority" (see priority.py) to the run shown. Extras: if they can't be
+        fetched, the lookup is still complete without them."""
+        run = found.get("featured") or {}
+        if encounter_id not in priority.BOSSES or not run.get("report") or not run.get("duration"):
+            return
+        code, fight = run["report"]
+        try:
+            store = priority.Store(PRIORITY_FILE)
+            if store.run(code, fight) is None:
+                if self._room()[0] < priority.RUN_COST:
+                    return
+                rate = priority.fetch(self.client, store, [(encounter_id, code, fight)])
+                if rate:
+                    self._set_rate(rate)
+            run["priorityFor"] = [encounter_id, member.name]
+            fill_priority(found, store)
+        except (wcl.WCLError, sqlite3.Error) as e:
+            self.log(f"No boss-fight or priority damage for {member.name}: {e}")
 
     def _look_up(self, member, region, encounter_id, runs, metrics):
         if raid_target(encounter_id):
@@ -390,6 +440,7 @@ class Lookup:
                 "spec": spec_display(r.get("spec")),
                 "date": r.get("startTime"),
                 "url": report_url(r["report"]["code"], r["report"]["fightID"], metric),
+                "report": [r["report"]["code"], r["report"]["fightID"]],
                 "also": also,  # the other numbers asked for, e.g. HPS or Boss DPS of the same run
             },
             "reason": reason,

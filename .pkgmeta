@@ -11,6 +11,7 @@ ignore:
   - docs
   - tools
   - tests
+  - relay
   - README.md
   - LICENSE
   - .github

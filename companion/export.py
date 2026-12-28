@@ -87,6 +87,12 @@ def build(listing, members, results, result_key, request=None, copy_until=0):
         if any(a is not None for a in amounts):  # fields 30-32: one-boss raid, DPS/HPS of the best kill
             fields += [""] * (29 - len(fields))
             fields += [_num(a) if a is not None else "" for a in amounts]
+        extra = (run.get("priority"), run.get("bossFight"))
+        if any(a is not None for a in extra):  # field 33: DPS to priority mobs, 34: DPS in the boss fights
+            fields += [""] * (32 - len(fields))
+            fields += [_num(a) if a is not None else "" for a in extra]
+            if run.get("mobs"):  # field 35: total damage to each chosen mob, in thousands
+                fields.append(" ".join(f"{i}={round(total / 1000)}" for i, _, total in run["mobs"]))
         records.append(",".join(fields))
     if pending or not_yet or off:
         # Still being looked up; older addons read only the count.

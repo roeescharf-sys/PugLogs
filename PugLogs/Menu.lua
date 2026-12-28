@@ -72,6 +72,12 @@ for _, which in ipairs(UNIT_MENUS) do
 		rootDescription:CreateButton(BUTTON_TEXT, function()
 			ns.ShowLogsFor(name, realm)
 		end)
+		if ns.OpenSearch and ns.LogsAvailable() then
+			rootDescription:CreateButton("Show runs", function()
+				local _, playerRealm = ns.SplitNameRealm(name, realm)
+				ns.OpenSearch(name .. "-" .. playerRealm)
+			end)
+		end
 		if which == "PARTY" and ns.GroupLookupsActive() then
 			rootDescription:CreateButton("Look up logs again", function()
 				ns.LookUpAgain((realm and realm ~= "") and (name .. "-" .. realm) or name, ns.GetGroupDungeon())
